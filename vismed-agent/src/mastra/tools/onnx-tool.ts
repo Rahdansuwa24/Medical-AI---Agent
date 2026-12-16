@@ -3,10 +3,18 @@ import { z } from 'zod';
 import mockOnnx from '../mocks/mock-onnx.json';
 import { studyIdSchema } from '../lib/validation';
 
+function parseTimeoutMs(rawValue: string | undefined, fallbackMs: number): number {
+  const parsed = Number.parseInt(rawValue || '', 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return fallbackMs;
+  }
+  return parsed;
+}
+
 export const runOnnxVisionTool = createTool({
   id: 'run_onnx_vision_inference',
   description:
-    'Menjalankan inferensi model AI Vision ONNX untuk mendeteksi penyakit atau kelainan radiologis pada citra medis (X-Ray / CT Scan). Mendukung deteksi Tuberkulosis paru (TBC), Stroke perdarahan intrakranial, serta skrining toraks umum.',
+    'Menjalankan inferensi model AI Vision ONNX melalui dicom-gateway untuk mendeteksi penyakit atau kelainan radiologis pada citra medis (X-Ray / CT Scan). Mendukung deteksi Tuberkulosis paru (TBC), Stroke perdarahan intrakranial, serta skrining toraks umum.',
   inputSchema: z.object({
     studyId: studyIdSchema.describe(
       'ID Study pemeriksaan yang akan dianalisis citranya (contoh: 1.2.840.113619.2.55.3.4270889 atau STUDY_TB_001)'
@@ -47,17 +55,19 @@ export const runOnnxVisionTool = createTool({
     message: z.string().optional(),
   }),
   execute: async ({ studyId, modality, bodyPart }) => {
-    const rawUrl = process.env.ONNX_SERVICE_URL || 'http://127.0.0.1:5000';
-    const onnxServiceUrl = rawUrl.replace(/\/+$/, '');
+    const rawGatewayUrl = process.env.DICOM_GATEWAY_URL || 'http://127.0.0.1:4000';
+    const dicomGatewayUrl = rawGatewayUrl.replace(/\/+$/, '');
+    const healthTimeoutMs = parseTimeoutMs(process.env.ONNX_HEALTH_TIMEOUT_MS, 1500);
+    const analyzeTimeoutMs = parseTimeoutMs(process.env.ONNX_ANALYZE_TIMEOUT_MS, 25000);
 
-    // Smart Switch: Coba hubungi service Python ONNX di vismed-PACS jika sedang menyala
+    // Smart Switch: Cek kesehatan jalur decode-dicom pada dicom-gateway lalu panggil /api/decode-dicom/onnx-analyze
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 1200); // 1.2 detik timeout
+      const timeoutId = setTimeout(() => controller.abort(), healthTimeoutMs);
 
       let healthOk = false;
       try {
-        const healthRes = await fetch(`${onnxServiceUrl}/health`, {
+        const healthRes = await fetch(`${dicomGatewayUrl}/api/decode-dicom/health`, {
           signal: controller.signal,
         });
         healthOk = healthRes.ok;
@@ -66,32 +76,53 @@ export const runOnnxVisionTool = createTool({
       }
 
       if (healthOk) {
-        // Service nyata aktif, kirim request prediksi dengan timeout 8 detik
-        const predictController = new AbortController();
-        const predictTimeoutId = setTimeout(() => predictController.abort(), 8000);
+        const analyzeController = new AbortController();
+        const analyzeTimeoutId = setTimeout(() => analyzeController.abort(), analyzeTimeoutMs);
 
         try {
-          const predictRes = await fetch(`${onnxServiceUrl}/predict`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ studyId, modality, bodyPart }),
-            signal: predictController.signal,
-          });
+          const analyzeRes = await fetch(
+            `${dicomGatewayUrl}/api/decode-dicom/onnx-analyze`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ studyId, modality, bodyPart }),
+              signal: analyzeController.signal,
+            }
+          );
 
-          if (predictRes.ok) {
-            const liveResult = (await predictRes.json()) as any;
-            return {
-              source: 'live_onnx_service',
-              success: true,
-              data: liveResult,
-            };
+          if (analyzeRes.ok) {
+            const payload = (await analyzeRes.json()) as any;
+            const agentResult = payload?.agentResult;
+
+            if (agentResult && typeof agentResult === 'object') {
+              return {
+                source: 'live_dicom_gateway_onnx',
+                success: true,
+                data: {
+                  studyId: agentResult.studyId || studyId,
+                  modelUsed: agentResult.modelUsed || payload.domain || 'unknown',
+                  modality: agentResult.modality || modality,
+                  prediction: agentResult.prediction || 'NO_SIGNIFICANT_FINDING',
+                  confidence: Number(agentResult.confidence ?? 0),
+                  findings: Array.isArray(agentResult.findings)
+                    ? agentResult.findings.map((item: any) => ({
+                        finding: String(item?.finding || item?.label || 'Unknown'),
+                        severity: String(item?.severity || 'low'),
+                        probability: Number(item?.probability ?? item?.confidence ?? 0),
+                      }))
+                    : [],
+                  recommendationAlert:
+                    agentResult.recommendationAlert || payload?.onnxResult?.warning,
+                },
+              };
+            }
           }
         } finally {
-          clearTimeout(predictTimeoutId);
+          clearTimeout(analyzeTimeoutId);
         }
       }
     } catch {
-      // Jika service Python lokal sedang tidak aktif / timeout, otomatis fallback ke data mock
+      // Jika dicom-gateway atau service ONNX tidak aktif / timeout, otomatis fallback ke data mock
     }
 
     // Fallback aman ke data mock (mencegah prototype pollution)

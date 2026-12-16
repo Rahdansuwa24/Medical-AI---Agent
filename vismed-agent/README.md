@@ -1,58 +1,64 @@
-# vismed-agent
+# vismed-agent — DARSI / VisMed Radiology Copilot
 
-Welcome to your new [Mastra](https://mastra.ai) project! We're excited to see what you build.
+Layanan orkestrasi AI radiologi (*on-premise*) berbasis **Mastra** (`@mastra/core` `1.83.0`, Node.js `>= 22.13.0`, TypeScript, port `4111`) yang terhubung dengan ekosistem **vismed-PACS**.
 
-This starter provides you with a general-purpose Mastra agent that can research current information, manage multi-step tasks, work with local files, run approved shell commands, and create recurring schedules.
+## Arsitektur & Integrasi `vismed-PACS`
 
-## Features
+- **Mastra AI Engine (`vismed-agent`, port `4111`)**
+  - **Deterministic DAG Workflow (`radiologyWorkflow`):** `fetch-dicom-step` → `run-vision-step` → `retrieve-sop-step` (RAG fail-safe) → `generate-report-step` (MedGemma + disclaimer wajib).
+  - **Interactive Copilot Agent (`agent`):** Dilengkapi `@mastra/memory` terisolasi per pasien/sesi, guardrail anti *prompt injection*, dan tool *read-only* terkurasi.
+- **Koneksi ke `vismed-PACS`:**
+  - `vismed-agent` **tidak** menjalankan proses `dicom-mcp` terpisah, melainkan berkomunikasi via HTTP bridge `DICOM_GATEWAY_URL` (`vismed-PACS/apps/dicom-gateway`, port `4000`).
+  - **Jalur Metadata & PDF Prior:** `/dicom-mcp/studies` dan `POST /dicom-mcp/tool` (dibatasi `ALLOWED_DICOM_MCP_TOOLS` *read-only* di `src/mastra/tools/dicom-mcp-tools.ts`, dengan fallback ke `mock-dicom.json`).
+  - **Jalur Inferensi Visi ONNX:** `src/mastra/tools/onnx-tool.ts` memanggil `POST ${DICOM_GATEWAY_URL}/api/decode-dicom/onnx-analyze` (yang meneruskan ke `ai-vision-service` `POST /analyze` port `5000`) dengan *smart-switch fallback* ke `mock-onnx.json`.
+  - **Orthanc PACS (`8042`/`4242`) & OHIF Viewer (`8080`).**
 
-- A local `workspace/` for files and command execution (created under `src/mastra/public/workspace/` when running `mastra dev`)
-- Approval gates for file changes, deletions, and shell commands
-- Conversation memory, generated thread titles, and task tracking
-- Built-in web search and direct web page fetching
-- Recurring schedules that persist across restarts
-- Local libSQL storage and DuckDB observability, with optional Turso storage
-- A bundled Mastra skill that helps coding agents use current Mastra APIs
+## Konfigurasi Environment (`.env`)
 
-## Get started
+Salin `.env.example` menjadi `.env` dan isi nilai server private Anda (jangan pernah commit `.env` atau menaruh secret di kode):
 
-Set your `OPENAI_API_KEY` in `.env` or in your environment, then run:
+```ini
+BIFROST_BASE_URL=http://localhost:8080/v1
+BIFROST_API_KEY=your_bifrost_api_key_here
+BIFROST_CHAT_MODEL=llama.cpp/medgemma-1.5-4b-it-q4
+BIFROST_FALLBACK_MODEL=llama.cpp/gemma-4-12b-it-q8
+BIFROST_EMBEDDING_MODEL=ollama/nomic-embed-text
 
-```shell
-npm run dev
+DICOM_GATEWAY_URL=http://127.0.0.1:4000
+ONNX_SERVICE_URL=http://127.0.0.1:5000
+ONNX_HEALTH_TIMEOUT_MS=1500
+ONNX_ANALYZE_TIMEOUT_MS=25000
+# MASTRA_DATA_DIR=./data
 ```
 
-Open [http://localhost:4111](http://localhost:4111) in your browser to access [Mastra Studio](https://mastra.ai/docs/studio/overview).
+## Penyimpanan Lokal, RAG, & Zero Cloud Telemetry
 
-Select **Agent** in Mastra Studio and try one of these prompts:
+- **Zero Cloud Telemetry:** Tidak menggunakan `MastraPlatformExporter` maupun layanan cloud eksternal. Observability lokal dicatat via `MastraStorageExporter` + `SensitiveDataFilter`.
+- **Storage Terpusat (`src/mastra/lib/storage-paths.ts`):**
+  - `data/mastra.db` (`LibSQLStore` & `LibSQLVector`, terdaftar sebagai `vismedVector`).
+  - `data/mastra.duckdb` (`DuckDBStore` dibatasi `memoryLimit: '256MB'`, `threads: 1` untuk VM `3.8 GiB RAM` / `1 vCPU`).
+  - Mode `npm test` otomatis memakai `:memory:`.
+- **Subsistem RAG (`src/mastra/rag/`):**
+  - Model embedding default: `ollama/nomic-embed-text` (**768 dimensi**, otomatis membuat ulang index jika dimensi lama tidak cocok).
+  - Korpus klinis Markdown berada di `src/mastra/rag/corpus/` (`pnpk-tb-paru.md`, `pnpk-stroke-akut.md`, `standar-radiologi-toraks.md`, `vismed-clinical-reference.md`).
 
-- `Get the weather forecast for Austin this weekend.`
-- `Create a landing page for a Japanese sakura festival.`
-- `Check the SPCX stock price now, then check it every minute.`
+## Perintah Penting
 
-The agent asks for approval before it changes files or runs commands. When it creates a schedule, it returns an ID that you can use to pause the schedule.
+```bash
+npm install          # Pasang dependensi (butuh Node.js >= 22.13.0)
+npm run typecheck    # Pemeriksaan tipe TypeScript (tsc --noEmit)
+npm test             # Jalankan seluruh unit test lokal (:memory: & mock HTTP)
+npm run rag:ingest   # Indeks korpus SOP & katalog tool ke mastra.db (butuh Bifrost aktif)
+npm run dev          # Jalankan Mastra Studio & API di http://localhost:4111
+npm run build        # Build produksi ke .mastra/output/
+npm run start        # Jalankan server hasil build
+```
 
-## Workspace safety
+## Menjalankan dengan Docker (Rekomendasi untuk VM Staging)
 
-The local filesystem tools stay inside the `workspace/` directory, which resolves relative to the server's working directory (`src/mastra/public/workspace/` during `mastra dev`). Shell commands start in that directory, but `LocalSandbox` does not provide operating-system isolation by default. Review command approvals carefully, and do not expose this template through an unauthenticated public server.
+`Dockerfile` multi-stage berbasis `node:22-bookworm-slim` (non-root `USER node`, port `4111`, volume `/app/data`) disiapkan agar tidak bergantung pada versi Node.js host VM:
 
-## Storage
-
-The default `file:./mastra.db` database stores agent memory, tasks, and schedules locally. To use Turso, set `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` in `.env`.
-
-Recurring schedules continue to use model tokens until you pause them. Ask the agent to pause a schedule with the ID returned by `start_schedule`.
-
-## Making it yours
-
-- Edit `src/mastra/agents/agent.ts` to change the model, instructions, memory, workspace, or approval policy.
-- Edit `src/mastra/tools/` to customize scheduling.
-- Edit `src/mastra/index.ts` to change storage and observability.
-- Add files or reusable skills under `src/mastra/public/workspace/` for the agent to use during `mastra dev`.
-
-## Learn more
-
-To learn more about Mastra, visit our [documentation](https://mastra.ai/docs/). If you're new to AI agents, check out our [course](https://mastra.ai/learn) and [YouTube videos](https://youtube.com/@mastra-ai). You can also join our [Discord](https://discord.gg/mastra-ai) community to get help and share your projects.
-
-## Deploy to the Mastra platform
-
-The [Mastra platform](https://projects.mastra.ai) provides two products for deploying and managing AI applications built with the Mastra framework. Learn more in the [Mastra platform documentation](https://mastra.ai/docs/mastra-platform/overview).
+```bash
+docker build -t vismed-agent:latest .
+docker run --rm -p 4111:4111 --env-file .env -v vismed-agent-data:/app/data vismed-agent:latest
+```

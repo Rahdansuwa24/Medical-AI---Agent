@@ -1,0 +1,15 @@
+node_modules
+.mastra
+dist
+data
+.env
+.env.*
+!.env.example
+*.db
+*.db-*
+*.duckdb
+*.duckdb.wal
+output.txt
+.git
+.gitignore
+src/**/*.test.ts
