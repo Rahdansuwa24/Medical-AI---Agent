@@ -5,9 +5,6 @@ import { runOnnxVisionTool } from '../tools/onnx-tool';
 import { queryClinicalReferences } from '../rag/document-rag';
 import { medGemmaModel } from '../lib/bifrost';
 import { studyIdSchema } from '../lib/validation';
-import { retrieveClinicalKnowledge } from '../rag/document-rag';
-import { fetchDicomMetadataTool } from '../tools/dicom-tool';
-import { runOnnxVisionTool } from '../tools/onnx-tool';
 
 // 1. Schema Input Workflow
 export const radiologyInputSchema = z.object({
@@ -82,7 +79,7 @@ export const radiologyOutputSchema = z.object({
   disclaimer: z.string(),
 });
 
-// STEP 1: Ekstraksi Metadata DICOM (Smart-Switch dicom-mcp -> mock)
+// STEP 1: Ekstraksi Metadata DICOM
 const fetchDicomStep = createStep({
   id: 'fetch-dicom-step',
   description: 'Mengambil metadata pemeriksaan pasien dan keluhan klinis dari server PACS.',
@@ -94,9 +91,7 @@ const fetchDicomStep = createStep({
     });
 
     if (!result.success || !result.data) {
-      throw new Error(
-        result.message || `Data DICOM untuk "${inputData.studyId}" tidak ditemukan.`
-      );
+      throw new Error(result.message || `Data DICOM untuk "${inputData.studyId}" tidak ditemukan.`);
     }
 
     return result.data;
@@ -108,7 +103,7 @@ const runVisionStep = createStep({
   id: 'run-vision-step',
   description: 'Menjalankan deteksi visi komputer ONNX terhadap citra radiologi.',
   inputSchema: dicomDataSchema,
-  outputSchema: dicomAndVisionSchema,
+  outputSchema: combinedDataSchema,
   execute: async ({ inputData }) => {
     const visionResult = await (runOnnxVisionTool as any).execute({
       studyId: inputData.studyId,
@@ -187,10 +182,7 @@ const generateReportStep = createStep({
     const { dicom, vision, ragReferences, groundedSources } = inputData;
 
     const findingsSummary = vision.findings
-      .map(
-        (f, idx) =>
-          `${idx + 1}. ${f.finding} (Severity: ${f.severity}, Prob: ${(f.probability * 100).toFixed(1)}%)`
-      )
+      .map((f: any, idx: number) => `${idx + 1}. ${f.finding} (Severity: ${f.severity}, Prob: ${(f.probability * 100).toFixed(1)}%)`)
       .join('\n');
 
     const ragSection =
@@ -248,8 +240,7 @@ Gunakan bahasa Indonesia medis yang profesional dan objektif.`;
       textPart?.text ||
       (response as any).text ||
       'Laporan radiologi berhasil disusun berdasarkan data pemeriksaan dan inferensi model.';
-    const disclaimer =
-      'Disclaimer: Laporan ini disusun oleh sistem AI (VisMed Radiology Copilot) sebagai pendukung keputusan klinis. Keputusan diagnostik akhir dan tindakan terapeutik sepenuhnya berada di tangan dokter penanggung jawab pasien.';
+    const disclaimer = 'Disclaimer: Laporan ini disusun oleh sistem AI (VisMed Radiology Copilot) sebagai pendukung keputusan klinis. Keputusan diagnostik akhir dan tindakan terapeutik sepenuhnya berada di tangan dokter penanggung jawab pasien.';
 
     return {
       success: true,
@@ -268,7 +259,7 @@ Gunakan bahasa Indonesia medis yang profesional dan objektif.`;
   },
 });
 
-// DEFINISI WORKFLOW DETERMINISTIK (4-STEP DAG)
+// DEFINISI WORKFLOW DETERMINISTIK
 export const radiologyWorkflow = new Workflow({
   id: 'radiology-workflow',
   description:

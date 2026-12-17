@@ -8,8 +8,6 @@ import {
   SensitiveDataFilter,
 } from '@mastra/observability';
 import { agent } from './agents/agent';
-import { bifrostGateway } from './lib/bifrost';
-import { vismedVector } from './rag/vector-store';
 import { radiologyWorkflow } from './workflows/radiology-workflow';
 import { bifrostGateway } from './lib/bifrost';
 import { resolveStorageConfig } from './lib/storage-paths';

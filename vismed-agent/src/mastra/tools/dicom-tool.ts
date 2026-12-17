@@ -51,7 +51,6 @@ export const fetchDicomMetadataTool = createTool({
     studyId: studyIdSchema,
   }),
   outputSchema: z.object({
-    source: z.enum(['live_dicom_mcp', 'mock_data']).optional(),
     success: z.boolean(),
     source: z.string().optional(),
     data: z
@@ -122,7 +121,6 @@ export const fetchDicomMetadataTool = createTool({
 
     if (!Object.prototype.hasOwnProperty.call(mockDicom, studyId)) {
       return {
-        source: 'mock_data' as const,
         success: false,
         source: 'mock_data',
         message: `Data pemeriksaan DICOM untuk Study ID "${studyId}" tidak ditemukan di server PACS.`,
@@ -132,7 +130,6 @@ export const fetchDicomMetadataTool = createTool({
     const study = (mockDicom as Record<string, any>)[studyId];
 
     return {
-      source: 'mock_data' as const,
       success: true,
       source: 'mock_data',
       data: study,
