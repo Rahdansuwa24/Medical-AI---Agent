@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { LibSQLVector } from '@mastra/libsql';
 import {
   findProjectRoot,
   isTestEnvironment,
   resolveStorageConfig,
+  toLibSqlFileUrl,
 } from './storage-paths';
 
 test('isTestEnvironment otomatis aktif saat menjalankan npm test', () => {
@@ -43,7 +46,7 @@ test('findProjectRoot dan resolveStorageConfig mengunci path DB tunggal di folde
   assert.equal(configFromOutput.dataDir, expectedDataDir);
   assert.equal(
     configFromSrc.libsqlUrl,
-    pathToFileURL(path.join(expectedDataDir, 'mastra.db')).href
+    toLibSqlFileUrl(path.join(expectedDataDir, 'mastra.db'))
   );
   assert.equal(configFromSrc.libsqlUrl, configFromOutput.libsqlUrl);
   assert.equal(
@@ -53,8 +56,29 @@ test('findProjectRoot dan resolveStorageConfig mengunci path DB tunggal di folde
   assert.equal(configFromSrc.duckdbPath, configFromOutput.duckdbPath);
 });
 
+test('toLibSqlFileUrl kompatibel dengan LibSQLVector file-lock di Windows', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vismed-libsql-'));
+  const vec = new LibSQLVector({
+    id: 'win-file-test',
+    url: toLibSqlFileUrl(path.join(tempDir, 'vec.db')),
+  });
+  try {
+    await vec.createIndex({ indexName: 't_idx', dimension: 4, metric: 'cosine' });
+    const indexes = await vec.listIndexes();
+    assert.deepEqual(indexes, ['t_idx']);
+  } finally {
+    await vec.close();
+    try {
+      fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch {
+      // Windows dapat menahan handle WAL sesaat pada direktori temp OS
+    }
+  }
+});
+
 test('mengimpor src/mastra/index.ts di mode test berjalan aman dengan :memory:', async () => {
   const { mastra } = await import('../index');
   assert.ok(mastra.getAgent('agent'));
   assert.ok(mastra.getWorkflow('radiologyWorkflow'));
+  assert.ok(mastra.listGateways()?.bifrost);
 });

@@ -8,6 +8,8 @@ import {
   SensitiveDataFilter,
 } from '@mastra/observability';
 import { agent } from './agents/agent';
+import { bifrostGateway } from './lib/bifrost';
+import { vismedVector } from './rag/vector-store';
 import { radiologyWorkflow } from './workflows/radiology-workflow';
 import { resolveStorageConfig } from './lib/storage-paths';
 
@@ -19,6 +21,8 @@ export const mastra = new Mastra({
   },
   agents: { agent },
   workflows: { radiologyWorkflow },
+  vectors: { vismedVector },
+  gateways: { bifrost: bifrostGateway },
   storage: new MastraCompositeStore({
     id: 'composite-storage',
     default: new LibSQLStore({

@@ -1,6 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+
+/**
+ * Formats an absolute file path as a LibSQL `file:` URI compatible with both
+ * `@libsql/client` and `@mastra/libsql`'s `url.slice(5)` write-lock resolver on Windows & Linux.
+ */
+export function toLibSqlFileUrl(filePath: string): string {
+  return `file:${path.resolve(filePath).replace(/\\/g, '/')}`;
+}
 
 export interface StorageConfig {
   mode: 'memory' | 'persistent';
@@ -89,7 +96,7 @@ export function resolveStorageConfig(options: ResolveStorageOptions = {}): Stora
   }
 
   const libsqlUrl =
-    explicitLibsql || pathToFileURL(path.join(dataDir, 'mastra.db')).href;
+    explicitLibsql || toLibSqlFileUrl(path.join(dataDir, 'mastra.db'));
   const duckdbPath = explicitDuckdb || path.join(dataDir, 'mastra.duckdb');
 
   return {
