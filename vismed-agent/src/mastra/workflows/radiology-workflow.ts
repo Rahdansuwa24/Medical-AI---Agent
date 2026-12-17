@@ -1,5 +1,8 @@
 import { createStep, Workflow } from '@mastra/core/workflows';
 import { z } from 'zod';
+import { fetchDicomMetadataTool } from '../tools/dicom-tool';
+import { runOnnxVisionTool } from '../tools/onnx-tool';
+import { queryClinicalReferences } from '../rag/document-rag';
 import { medGemmaModel } from '../lib/bifrost';
 import { studyIdSchema } from '../lib/validation';
 import { retrieveClinicalKnowledge } from '../rag/document-rag';
@@ -42,23 +45,25 @@ const visionDataSchema = z.object({
   recommendationAlert: z.string().optional(),
 });
 
-// Schema Referensi RAG Klinis
-const ragReferenceSchema = z.object({
-  title: z.string(),
-  citation: z.string(),
+// Gabungan Data untuk Step RAG & Sintesis
+const combinedDataSchema = z.object({
+  dicom: dicomDataSchema,
+  vision: visionDataSchema,
+});
+
+const ragReferenceItemSchema = z.object({
+  id: z.string(),
+  sourceFile: z.string(),
+  section: z.string(),
   excerpt: z.string(),
   score: z.number(),
 });
 
-const dicomAndVisionSchema = z.object({
+const groundedDataSchema = z.object({
   dicom: dicomDataSchema,
   vision: visionDataSchema,
-});
-
-const enrichedClinicalDataSchema = z.object({
-  dicom: dicomDataSchema,
-  vision: visionDataSchema,
-  ragReferences: z.array(ragReferenceSchema),
+  ragReferences: z.array(ragReferenceItemSchema),
+  groundedSources: z.array(z.string()),
 });
 
 // Schema Output Akhir Workflow
@@ -72,7 +77,7 @@ export const radiologyOutputSchema = z.object({
   aiPrediction: z.string(),
   aiConfidence: z.number(),
   visionSource: z.string(),
-  groundedSources: z.array(z.string()),
+  groundedSources: z.array(z.string()).optional(),
   report: z.string(),
   disclaimer: z.string(),
 });
@@ -131,61 +136,55 @@ const runVisionStep = createStep({
   },
 });
 
-// STEP 3: Retrieval Jurnal Medis Internal & Pedoman Klinis (RAG)
-const retrieveKnowledgeStep = createStep({
-  id: 'retrieve-knowledge-step',
+// STEP 3: Pengambilan Referensi Klinis Lokal (RAG Fail-Safe)
+export const retrieveSopStep = createStep({
+  id: 'retrieve-sop-step',
   description:
-    'Mengambil kutipan jurnal medis internal dan pedoman klinis relevan dari LibSQLVector untuk memvalidasi temuan dan rekomendasi.',
-  inputSchema: dicomAndVisionSchema,
-  outputSchema: enrichedClinicalDataSchema,
+    'Mengambil rujukan SOP klinis lokal (PNPK/PERDOSNI/PDSRI) berdasarkan temuan visi dan keluhan pasien secara fail-safe.',
+  inputSchema: combinedDataSchema,
+  outputSchema: groundedDataSchema,
   execute: async ({ inputData }) => {
     const { dicom, vision } = inputData;
-    const topFindingsText = vision.findings
-      .map((f) => f.finding)
-      .slice(0, 3)
-      .join(', ');
-
-    const ragQuery = [
-      `Modalitas ${dicom.modality} ${dicom.bodyPartExamined}`,
-      `Prediksi: ${vision.prediction}`,
-      topFindingsText ? `Temuan: ${topFindingsText}` : '',
-      `Keluhan: ${dicom.clinicalComplaint}`,
-    ]
+    const query = [vision.prediction, dicom.modality, dicom.bodyPartExamined, dicom.clinicalComplaint]
       .filter(Boolean)
-      .join('. ');
+      .join(' ')
+      .slice(0, 400);
 
     try {
-      const refs = await retrieveClinicalKnowledge(ragQuery, { topK: 3 });
+      const ragResult = await queryClinicalReferences({
+        query,
+        topK: 3,
+      });
+
+      const groundedSources = Array.from(
+        new Set(ragResult.references.map((ref) => `${ref.sourceFile} (${ref.section})`))
+      );
+
       return {
         dicom,
         vision,
-        ragReferences: refs.map((r) => ({
-          title: r.title,
-          citation: r.citation,
-          excerpt: r.excerpt,
-          score: r.score,
-        })),
+        ragReferences: ragResult.references,
+        groundedSources,
       };
     } catch {
-      // Fail-safe: workflow tetap berlanjut meskipun layanan embedding sementara offline
       return {
         dicom,
         vision,
         ragReferences: [],
+        groundedSources: [],
       };
     }
   },
 });
 
-// STEP 4: Sintesis Laporan Radiologi Tervalidasi dengan MedGemma
+// STEP 4: Sintesis Laporan Radiologi dengan MedGemma
 const generateReportStep = createStep({
   id: 'generate-report-step',
-  description:
-    'Menghubungkan korelasi klinis, temuan AI visi, dan literatur RAG untuk menyusun laporan radiologi terstruktur.',
-  inputSchema: enrichedClinicalDataSchema,
+  description: 'Menghubungkan korelasi klinis, temuan AI visi, dan rujukan RAG untuk menyusun laporan radiologi terstruktur.',
+  inputSchema: groundedDataSchema,
   outputSchema: radiologyOutputSchema,
   execute: async ({ inputData }) => {
-    const { dicom, vision, ragReferences } = inputData;
+    const { dicom, vision, ragReferences, groundedSources } = inputData;
 
     const findingsSummary = vision.findings
       .map(
@@ -194,22 +193,18 @@ const generateReportStep = createStep({
       )
       .join('\n');
 
-    const ragContextBlock =
+    const ragSection =
       ragReferences.length > 0
         ? ragReferences
             .map(
               (ref, idx) =>
-                `[${idx + 1}] ${ref.title} (${ref.citation}, Skor: ${ref.score}):\n"${ref.excerpt}"`
+                `${idx + 1}. [${ref.sourceFile} - ${ref.section}] (Skor: ${ref.score}): ${ref.excerpt}`
             )
-            .join('\n\n')
-        : 'Tidak ada kutipan spesifik dari korpus internal; gunakan standar pedoman klinis radiologi baku.';
-
-    const groundedSources = Array.from(
-      new Set(ragReferences.map((r) => `${r.title} (${r.citation})`))
-    );
+            .join('\n')
+        : 'Tidak ada rujukan SOP vektor lokal yang dimuat; susun rekomendasi secara konservatif dan sarankan verifikasi klinis dokter.';
 
     const promptText = `Anda adalah VisMed Radiology Copilot, asisten AI klinis spesialis radiologi.
-Berdasarkan data pemeriksaan pasien, hasil analisis citra, dan rujukan literatur klinis berikut, susunlah LAPORAN RADIOLOGI MEDIS TERSTRUKTUR:
+Berdasarkan data pemeriksaan pasien, hasil analisis citra, dan referensi SOP klinis berikut, susunlah LAPORAN RADIOLOGI MEDIS TERSTRUKTUR:
 
 [DATA PASIEN & PEMERIKSAAN]
 - Study ID: ${dicom.studyId}
@@ -226,14 +221,14 @@ Berdasarkan data pemeriksaan pasien, hasil analisis citra, dan rujukan literatur
 ${findingsSummary}
 - Catatan Model: ${vision.recommendationAlert || '-'}
 
-[REFERENSI LITERATUR & PEDOMAN KLINIS TERVERIFIKASI (RAG)]
-${ragContextBlock}
+[REFERENSI SOP KLINIS LOKAL (RAG)]
+${ragSection}
 
 FORMAT LAPORAN WAJIB:
 1. DATA PASIEN & MODALITAS
 2. TEMUAN (Findings): Korelasikan temuan visual dengan keluhan klinis pasien.
 3. IMPRESI (Impression): Kesimpulan klinis diagnostik.
-4. REKOMENDASI (Recommendations): Tindakan lanjutan yang selaras dengan [REFERENSI LITERATUR & PEDOMAN KLINIS TERVERIFIKASI (RAG)] di atas.
+4. REKOMENDASI (Recommendations): Tindakan lanjutan berbasis referensi SOP klinis di atas bila tersedia.
 
 Gunakan bahasa Indonesia medis yang profesional dan objektif.`;
 
@@ -277,12 +272,12 @@ Gunakan bahasa Indonesia medis yang profesional dan objektif.`;
 export const radiologyWorkflow = new Workflow({
   id: 'radiology-workflow',
   description:
-    'Alur kerja analisis radiologi otomatis: ekstraksi metadata DICOM (dicom-mcp), inferensi visi ONNX, retrieval literatur RAG, dan sintesis laporan klinis MedGemma.',
+    'Alur kerja analisis radiologi otomatis: ekstraksi metadata DICOM, inferensi visi ONNX, pengambilan SOP RAG, dan sintesis laporan klinis MedGemma.',
   inputSchema: radiologyInputSchema,
   outputSchema: radiologyOutputSchema,
 })
   .then(fetchDicomStep)
   .then(runVisionStep)
-  .then(retrieveKnowledgeStep)
+  .then(retrieveSopStep)
   .then(generateReportStep)
   .commit();

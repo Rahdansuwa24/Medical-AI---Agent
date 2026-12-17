@@ -2,65 +2,58 @@ import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 import mockDicom from '../mocks/mock-dicom.json';
 import { studyIdSchema } from '../lib/validation';
-import { getDicomGatewayUrl, isDicomGatewayHealthy } from './dicom-mcp-tools';
+import {
+  fetchJsonWithTimeout,
+  getDicomGatewayUrl,
+  parseGatewayTimeoutMs,
+  parseMcpToolPayload,
+} from './dicom-mcp-tools';
 
-function normalizeGatewayStudyRecord(
-  raw: Record<string, any>,
-  studyId: string
-): {
-  studyId: string;
-  patientId: string;
-  patientName: string;
-  patientAge: string;
-  patientSex: string;
-  modality: string;
-  bodyPartExamined: string;
-  studyDescription: string;
-  studyDate?: string;
-  clinicalComplaint: string;
-  referringPhysician?: string;
-} | null {
-  if (!raw || typeof raw !== 'object') {
-    return null;
-  }
+function mapGatewayStudyToMetadata(studyId: string, rawStudy: Record<string, any>) {
+  const modalities = rawStudy.ModalitiesInStudy || rawStudy.Modality || rawStudy.modality;
+  const modality = Array.isArray(modalities)
+    ? String(modalities[0] || 'UNKNOWN')
+    : String(modalities || 'UNKNOWN');
 
   return {
-    studyId: String(raw.studyId || raw.StudyInstanceUID || raw.study_instance_uid || studyId),
-    patientId: String(raw.patientId || raw.PatientID || raw.patient_id || 'ANONYMIZED'),
-    patientName: String(raw.patientName || raw.PatientName || raw.patient_name || 'Pasien Anonim'),
-    patientAge: String(raw.patientAge || raw.PatientAge || raw.patient_age || '-'),
-    patientSex: String(raw.patientSex || raw.PatientSex || raw.patient_sex || '-'),
-    modality: String(
-      raw.modality || raw.ModalitiesInStudy || raw.modality_in_study || 'OT'
-    ),
+    studyId: String(rawStudy.StudyInstanceUID || rawStudy.studyInstanceUid || rawStudy.studyId || studyId),
+    patientId: String(rawStudy.PatientID || rawStudy.patientId || 'UNKNOWN'),
+    patientName: String(rawStudy.PatientName || rawStudy.patientName || 'Anonim'),
+    patientAge: String(rawStudy.PatientAge || rawStudy.patientAge || 'N/A'),
+    patientSex: String(rawStudy.PatientSex || rawStudy.patientSex || 'O'),
+    modality,
     bodyPartExamined: String(
-      raw.bodyPartExamined || raw.BodyPartExamined || raw.body_part_examined || 'UNKNOWN'
+      rawStudy.BodyPartExamined || rawStudy.bodyPartExamined || 'UNSPECIFIED'
     ),
     studyDescription: String(
-      raw.studyDescription || raw.StudyDescription || raw.study_description || 'Pemeriksaan Radiologi'
+      rawStudy.StudyDescription || rawStudy.studyDescription || 'Pemeriksaan Radiologi DICOM'
     ),
-    studyDate: raw.studyDate || raw.StudyDate || raw.study_date || undefined,
+    studyDate: rawStudy.StudyDate || rawStudy.studyDate ? String(rawStudy.StudyDate || rawStudy.studyDate) : undefined,
     clinicalComplaint: String(
-      raw.clinicalComplaint ||
-        raw.ReasonForStudy ||
-        raw.AdmittingDiagnosesDescription ||
-        'Evaluasi radiologis sesuai indikasi klinis'
+      rawStudy.ClinicalComplaint ||
+        rawStudy.clinicalComplaint ||
+        rawStudy.ReasonForStudy ||
+        rawStudy.StudyDescription ||
+        'Tidak ada catatan keluhan klinis pada metadata DICOM.'
     ),
     referringPhysician:
-      raw.referringPhysician || raw.ReferringPhysicianName || undefined,
+      rawStudy.ReferringPhysicianName || rawStudy.referringPhysician
+        ? String(rawStudy.ReferringPhysicianName || rawStudy.referringPhysician)
+        : undefined,
   };
 }
 
 export const fetchDicomMetadataTool = createTool({
   id: 'fetch_dicom_metadata',
   description:
-    'Mengambil metadata pasien dan modalitas citra DICOM dari Orthanc PACS (via dicom-mcp gateway) berdasarkan ID pemeriksaan (studyId). Mengembalikan informasi pasien, usia, jenis kelamin, keluhan klinis, modalitas (DX/CT), dan deskripsi pemeriksaan.',
+    'Mengambil metadata pasien dan modalitas citra DICOM dari PACS (via dicom-gateway atau fallback mock tervalidasi) berdasarkan ID pemeriksaan (studyId).',
   inputSchema: z.object({
     studyId: studyIdSchema,
   }),
   outputSchema: z.object({
     source: z.enum(['live_dicom_mcp', 'mock_data']).optional(),
     success: z.boolean(),
+    source: z.string().optional(),
     data: z
       .object({
         studyId: z.string(),
@@ -80,47 +73,58 @@ export const fetchDicomMetadataTool = createTool({
   }),
   execute: async ({ studyId }) => {
     const gatewayUrl = getDicomGatewayUrl();
+    const healthTimeoutMs = parseGatewayTimeoutMs(
+      process.env.DICOM_GATEWAY_HEALTH_TIMEOUT_MS,
+      1000
+    );
+    const queryTimeoutMs = parseGatewayTimeoutMs(
+      process.env.DICOM_GATEWAY_TIMEOUT_MS,
+      5000
+    );
 
-    // Smart-Switch: Gunakan dicom-gateway (dicom-mcp) jika aktif
-    if (await isDicomGatewayHealthy(gatewayUrl)) {
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 5000);
-        try {
-          const params = new URLSearchParams({ studyInstanceUid: studyId });
-          const res = await fetch(
-            `${gatewayUrl}/dicom-mcp/studies?${params.toString()}`,
-            { signal: controller.signal }
-          );
-          if (res.ok) {
-            const payload = (await res.json()) as any;
-            const candidate = Array.isArray(payload)
-              ? payload[0]
-              : payload?.studies?.[0] || payload?.data || payload;
-            const normalized =
-              candidate && Object.keys(candidate).length > 0
-                ? normalizeGatewayStudyRecord(candidate, studyId)
-                : null;
-            if (normalized) {
-              return {
-                source: 'live_dicom_mcp' as const,
-                success: true,
-                data: normalized,
-              };
-            }
+    // Smart Switch: Cek kesehatan dicom-gateway lalu query metadata studi via /dicom-mcp/studies
+    try {
+      const health = await fetchJsonWithTimeout(
+        `${gatewayUrl}/dicom-mcp/health`,
+        { method: 'GET' },
+        healthTimeoutMs
+      );
+
+      if (health.ok) {
+        const res = await fetchJsonWithTimeout(
+          `${gatewayUrl}/dicom-mcp/studies?studyInstanceUid=${encodeURIComponent(studyId)}`,
+          { method: 'GET' },
+          queryTimeoutMs
+        );
+
+        if (res.ok) {
+          const payload = parseMcpToolPayload(res.data);
+          const list = Array.isArray(payload)
+            ? payload
+            : Array.isArray(payload?.studies)
+              ? payload.studies
+              : payload && typeof payload === 'object' && !payload.error
+                ? [payload]
+                : [];
+
+          if (list.length > 0 && list[0] && typeof list[0] === 'object') {
+            return {
+              success: true,
+              source: 'dicom_gateway',
+              data: mapGatewayStudyToMetadata(studyId, list[0]),
+            };
           }
-        } finally {
-          clearTimeout(timeoutId);
         }
-      } catch {
-        // Otomatis fallback ke mock data bila gateway tidak merespons
       }
+    } catch {
+      // Fallback aman ke data mock lokal bila dicom-gateway offline atau tidak terjangkau
     }
 
     if (!Object.prototype.hasOwnProperty.call(mockDicom, studyId)) {
       return {
         source: 'mock_data' as const,
         success: false,
+        source: 'mock_data',
         message: `Data pemeriksaan DICOM untuk Study ID "${studyId}" tidak ditemukan di server PACS.`,
       };
     }
@@ -130,6 +134,7 @@ export const fetchDicomMetadataTool = createTool({
     return {
       source: 'mock_data' as const,
       success: true,
+      source: 'mock_data',
       data: study,
     };
   },

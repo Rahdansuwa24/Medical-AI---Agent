@@ -96,8 +96,8 @@ flowchart TB
     %% Inter-service Connections
     CopilotPanel <-->|"REST API / SSE Streams\n(POST /api/workflows/radiology-workflow/start)"| MastraCore
     DicomTool <-->|"HTTP REST Bridge\n(GET /dicom-mcp/studies, MWL)"| DicomGateway
-    OnnxTool <-->|"HTTP JSON\n(POST /predict, timeout: 8s)"| FastAPIService
-    FastAPIService <-->|"Pixel / .dcm Retrieval\n(WADO-RS / decode-dicom)"| DicomGateway
+    OnnxTool <-->|"HTTP JSON\n(POST /api/decode-dicom/onnx-analyze)"| DicomGateway
+    DicomGateway <-->|"Pixel / .dcm + POST /analyze\n(WADO-RS / decode-dicom)"| FastAPIService
     RagTool <-->|"Cosine Similarity Search"| ClinicalCorpus
     RagTool <-->|"Vector Embeddings (/v1/embeddings)"| BifrostGateway
     InteractiveAgent <-->|"Chat Completion (/v1/chat/completions)"| BifrostGateway
@@ -129,7 +129,7 @@ Sistem DARSI terdiri dari 6 komponen inti yang saling terisolasi dengan kontrak 
   1. **TorchXRayVision DenseNet-121:** Deteksi 14 patologi toraks (Atelectasis, Consolidation, Infiltration, Pneumothorax, Edema, Emphysema, Fibrosis, Effusion, Pneumonia, Pleural Thickening, Cardiomegaly, Nodule, Mass, Hernia) untuk skrining Tuberkulosis (TB).
   2. **Vision Transformer (ViT):** Klasifikasi lesi otak dan perdarahan/iskemik pada CT-Scan kepala (*Stroke acute*).
   3. **1D-CNN:** Deteksi aritmia dan kelainan konduksi pada data biosinyal EKG.
-- **Fail-Safe Mechanism:** `onnx-tool.ts` menerapkan *smart-switch fallback*: mengecek `/health` (timeout 1.2 detik), memanggil `/predict` (timeout 8 detik), dan bila layanan Python sedang tidak aktif beralih otomatis ke profil klinis mock (`mock-onnx.json`) dengan catatan sumber (`source: "mock_data"`).
+- **Fail-Safe Mechanism:** `onnx-tool.ts` menerapkan *smart-switch fallback*: mengecek `GET $DICOM_GATEWAY_URL/api/decode-dicom/health` (default timeout 1,5 detik), memanggil `POST $DICOM_GATEWAY_URL/api/decode-dicom/onnx-analyze` (default timeout 25 detik, diteruskan ke `ai-vision-service` `POST /analyze`), dan bila layanan belum aktif beralih otomatis ke profil klinis mock (`mock-onnx.json`) dengan catatan sumber (`source: "mock_data"`).
 
 ### Komponen 3: Mastra AI Agent, Memory, & Deterministic Workflow Engine
 - **Komponen Utama:** Node.js `>= 22.13.0`, TypeScript, `@mastra/core` v1.83.0, Zod `^4.4.3`, `@mastra/memory` v1.41.1.
@@ -148,7 +148,7 @@ Sistem DARSI terdiri dari 6 komponen inti yang saling terisolasi dengan kontrak 
 - **Penyimpanan & Privasi Lokal:** Menggunakan `MastraCompositeStore` (`LibSQLStore` pada `mastra.db` dan `DuckDBStore` untuk observability lokal) dengan `MastraStorageExporter` dan `SensitiveDataFilter`, tanpa `MastraPlatformExporter` eksternal.
 
 ### Komponen 4: Subsistem On-Premise RAG (Retrieval-Augmented Generation)
-- **Komponen Utama:** Bifrost Embeddings Adapter (`ollama/nomic-embed-text` atau `ollama/snowflake-arctic-embed2`), Local Vector Store (`LibSQLVector` dari `@mastra/libsql` atau `DuckDBVector` HNSW dari `@mastra/duckdb`), Corpus Dokumen Medis Resmi.
+- **Komponen Utama:** Bifrost Embeddings Adapter (`ollama/nomic-embed-text`, **768 dimensi**), Local Vector Store (`LibSQLVector` dari `@mastra/libsql` pada index `clinical_sop_docs` & `vismed_tool_catalog` dengan auto-recreate bila dimensi tidak cocok), Corpus Dokumen Medis Resmi.
 - **Arsitektur Dual-Model (Estafet Embedding + LLM):**
   - Model embedding (`nomic-embed-text`, encoder-only) dan base LLM (`medgemma-1.5-4b-it-q4`, decoder-only) bekerja berurutan. `nomic-embed-text` bertugas mengindeks dan mencari potongan SOP Kemenkes paling relevan ke dalam vektor numerik, lalu hasilnya disuntikkan ke prompt MedGemma sebagai konteks acuan wajib (*strict grounding*).
 - **Korpus Medis Target:**
@@ -159,7 +159,7 @@ Sistem DARSI terdiri dari 6 komponen inti yang saling terisolasi dengan kontrak 
 
 ### Komponen 5: Gateway & Model Serving (Bifrost Private Gateway)
 - **Komponen Utama:** Bifrost Gateway (`$BIFROST_BASE_URL`), `llama.cpp` runtime (`llama.cpp/medgemma-1.5-4b-it-q4` sebagai model utama dan `llama.cpp/gemma-4-12b-it-q8` sebagai cadangan *heavy reasoning*), serta Ollama embedding (`ollama/nomic-embed-text`).
-- **Adapter Kustom (`src/mastra/lib/bifrost.ts`):** Melakukan normalisasi `baseURL` (menghapus akhiran `/chat/completions` agar kompatibel dengan `@ai-sdk/openai` untuk endpoint `/v1/chat/completions` maupun `/v1/embeddings`) serta menyuntikkan header `x-api-key`.
+- **Adapter Kustom (`src/mastra/lib/bifrost.ts`):** Mengimplementasikan `BifrostGateway extends MastraModelGateway` serta provider `@ai-sdk/openai` dengan normalisasi `baseURL` (menghapus akhiran `/chat/completions`), header `x-api-key`, proteksi fail-closed bila `BIFROST_BASE_URL` kosong, serta helper `embedText`/`embedTexts`.
 
 ### Komponen 6: Antarmuka Klinis Terpadu (OHIF Medical Web Viewer Extension)
 - **Komponen Utama:** Open Health Imaging Foundation (OHIF) Viewer v3.8+ berbasis React 18, Cornerstone.js.
@@ -205,12 +205,14 @@ sequenceDiagram
     end
     Mastra-->>OHIF: SSE Event: {step: "fetch-dicom-step", status: "completed"}
 
-    %% Step 2: Computer Vision Inference
+    %% Step 2: Computer Vision Inference via dicom-gateway
     Note over Mastra,ONNX: Step 2: runVisionStep
-    Mastra->>ONNX: POST /predict {studyId, modality, bodyPart}
-    ONNX->>PACS: Ambil Pixel Citra (WADO-RS / decode-dicom)
-    alt ONNX Service Aktif (Latency < 8s)
-        ONNX-->>Mastra: Probabilitas Patologi (misal: Infiltration 0.88)
+    Mastra->>Gateway: POST /api/decode-dicom/onnx-analyze {studyId, modality, bodyPart}
+    Gateway->>PACS: Ambil Citra / DICOM (Orthanc REST)
+    Gateway->>ONNX: POST /analyze (multipart/form-data)
+    alt Gateway & ONNX Service Aktif
+        ONNX-->>Gateway: Probabilitas Patologi
+        Gateway-->>Mastra: agentResult (prediction, confidence, findings)
     else Timeout / Service Down
         Mastra-->>Mastra: Smart-switch fallback ke mock-onnx.json
     end
@@ -281,9 +283,10 @@ sequenceDiagram
 - `GET /dicom-mcp/studies?studyInstanceUid=...&patientId=...&modality=...` — Eksekusi `query_studies`.
 - `POST /dicom-mcp/tool` — Eksekusi tool terkurasi (`query_series`, `query_instances`, `extract_pdf_text_from_dicom`) dengan *allowlist* keamanan.
 
-### 5.3. Vision Service API (Port 5000)
-- **Endpoint:** `POST /predict` & `GET /health`
+### 5.3. Vision & Decode Orchestration API (`dicom-gateway` Port 4000 → `ai-vision-service` Port 5000)
+- **Endpoint Gateway (dipanggil `onnx-tool.ts`):** `GET /api/decode-dicom/health` & `POST /api/decode-dicom/onnx-analyze`
 - **Request Payload:** `{ "studyId": "...", "modality": "DX", "bodyPart": "CHEST" }`
+- **Endpoint Vision Internal:** `GET /health` & `POST /analyze` (`multipart/form-data`)
 
 ---
 
@@ -306,17 +309,16 @@ sequenceDiagram
 |                                                                                       |
 |  [OHIF Viewer Frontend]               [Mastra AI Microservice]                        |
 |  Container: vismed-ohif               Container: vismed-agent                         |
-|  Port: 3000 (HTTP)                    Port: 4111 (REST / SSE)                         |
-|         |                                    |                 \                      |
-|         | WADO-RS / STOW-RS                  | REST /dicom-mcp  \ HTTP /predict       |
-|         v                                    v                   v                    |
-|  [Orthanc PACS Server] <--- C-FIND --- [DICOM Gateway]    [FastAPI ONNX Vision]       |
-|  Container: vismed-pacs                Container: vismed-gw Container: vismed-vision  |
-|  Port: 8042 (HTTP)                     Port: 4000           Port: 5000                |
-|  Port: 4242 (DICOM)                    (Express + dicom-mcp + MWL + decode-dicom)     |
+|  Port: 8080 (HTTP)                    Port: 4111 (REST / SSE)                         |
+|         |                                    |                                        |
+|         | WADO-RS / STOW-RS                  | REST /dicom-mcp & /onnx-analyze        |
+|         v                                    v                                        |
+|  [Orthanc PACS Server] <--- C-FIND --- [DICOM Gateway] ---> /analyze [ONNX Vision]    |
+|  Container: vismed-orthanc             Port: 4000                     Port: 5000      |
+|  Port: 8042 (HTTP) / 4242 (DICOM)      (Express + dicom-mcp + MWL + decode-dicom)     |
 |                                                                                       |
 |  [Local Persistence Mounts]:                                                          |
-|  - vismed-agent: ./mastra.db (LibSQL + Memory + Vector) & ./mastra.duckdb             |
+|  - vismed-agent: ./data/mastra.db (LibSQL + Memory + Vector 768d) & ./data/mastra.duckdb |
 |  - vismed-vision: ./models/ (TorchXRayVision, ViT, 1D-CNN ONNX)                       |
 |  - vismed-pacs: ./orthanc-storage/                                                    |
 |                                                                                       |

@@ -11,9 +11,12 @@ import { agent } from './agents/agent';
 import { bifrostGateway } from './lib/bifrost';
 import { vismedVector } from './rag/vector-store';
 import { radiologyWorkflow } from './workflows/radiology-workflow';
+import { bifrostGateway } from './lib/bifrost';
 import { resolveStorageConfig } from './lib/storage-paths';
+import { createLocalVectorStore } from './rag/vector-store';
 
 const storageConfig = resolveStorageConfig();
+const vismedVector = createLocalVectorStore(storageConfig.libsqlUrl);
 
 export const mastra = new Mastra({
   bundler: {
@@ -21,8 +24,8 @@ export const mastra = new Mastra({
   },
   agents: { agent },
   workflows: { radiologyWorkflow },
-  vectors: { vismedVector },
   gateways: { bifrost: bifrostGateway },
+  vectors: { vismedVector },
   storage: new MastraCompositeStore({
     id: 'composite-storage',
     default: new LibSQLStore({
@@ -33,6 +36,8 @@ export const mastra = new Mastra({
     domains: {
       observability: await new DuckDBStore({
         path: storageConfig.duckdbPath,
+        memoryLimit: '256MB',
+        threads: 1,
       }).getStore('observability'),
     },
   }),

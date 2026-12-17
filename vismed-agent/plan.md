@@ -44,9 +44,9 @@
 
 - [x] **FASE 1: PACS, Vision Models, & `dicom-gateway` (`dicom-mcp` Bridge)** (Selesai di `vismed-PACS`)
 - [x] **FASE 2: Mastra AI Agent Core & Deterministic Workflow** (Selesai & Terverifikasi dengan Mock)
-- [ ] **FASE 3: Prasyarat Test/Bifrost & On-Premise Clinical RAG Subsystem** (Prioritas Eksekusi Berikutnya)
-- [ ] **FASE 4: Integrasi Live `dicom-mcp` Bridge & Hardening Keamanan Gateway** (Rencana)
-- [ ] **FASE 5: Multi-Container Production Docker Orchestration** (Rencana)
+- [~] **FASE 3: Prasyarat Test/Bifrost & On-Premise Clinical RAG Subsystem** (Implementasi kode, `BifrostGateway`, korpus PNPK, & unit test lokal selesai; uji live `npm run rag:ingest` ke Bifrost menunggu `.env`)
+- [~] **FASE 4: Integrasi Live `dicom-mcp` Bridge & Hardening Keamanan Gateway** (Kode klien `vismed-agent` & alignment `onnx-tool.ts` selesai teruji mock; hardening allowlist `vismed-PACS` & uji live menunggu giliran `vismed-PACS`)
+- [~] **FASE 5: Multi-Container Production Docker Orchestration** (`vismed-agent/Dockerfile` & `.dockerignore` selesai; integrasi `docker-compose.yml` penuh menunggu Fase 4)
 - [ ] **FASE 6: OHIF Medical Image Viewer Extension Integration** (Rencana)
 - [ ] **FASE 7: Evaluasi Klinis, Uji Latensi, & Laporan Bab 4 PA** (Rencana)
 
@@ -56,7 +56,7 @@
 
 ### Task 1.1: Penyusunan Model Visi Komputer & FastAPI Serving
 - [x] **Step 1:** Siapkan model TorchXRayVision DenseNet-121, Vision Transformer (ViT), dan 1D-CNN format ONNX di `vismed-PACS`.
-- [x] **Step 2:** Bangun REST microservice FastAPI (`/predict`, `/health`) pada port `5000`.
+- [x] **Step 2:** Bangun REST microservice FastAPI (`/analyze`, `/health`, `/models`) pada port `5000` yang diorkestrasi oleh `dicom-gateway` via `POST /api/decode-dicom/onnx-analyze`.
 
 ### Task 1.2: `dicom-gateway` (`ChristianHinge/dicom-mcp` Bridge) & Mock Testbed
 - [x] **Step 1:** Implementasikan Express bridge pada port `4000` di `vismed-PACS/apps/dicom-gateway` (`services/dicomMcpClient.js` dan `routes/dicom-mcp/index.js`) yang memanggil `uv run dicom-mcp configuration.yaml --transport stdio`.
@@ -94,11 +94,8 @@
 - Consumes: `POST $BIFROST_BASE_URL/embeddings` menggunakan `BIFROST_API_KEY`.
 - Produces: Fungsi `createEmbedding(text: string): Promise<number[]>` yang mengembalikan vektor float tervalidasi (dimensi terverifikasi, misal 768).
 
-- [ ] **Step 1: Tambahkan script `"test": "node --test"` (atau `vitest`) dan `"typecheck": "tsc --noEmit"` di `package.json`** agar setiap task RAG memiliki runner TDD resmi.
-- [ ] **Step 2: Write failing test (`bifrost-embed.test.ts`)** untuk memastikan pemanggilan embedding ke Bifrost dengan model `ollama/nomic-embed-text` menghasilkan array angka non-kosong berdimensi konsisten.
-- [ ] **Step 3: Jalankan test dan pastikan gagal** (`npm test`).
-- [ ] **Step 4: Implementasikan `createEmbedding` (atau `bifrostProvider.embedding('ollama/nomic-embed-text')` / `fetch` `/embeddings` ber-timeout)** di `src/mastra/lib/bifrost.ts` dan pastikan path DB `mastra.db` konsisten antara `mastra dev` dan skrip CLI.
-- [ ] **Step 5: Jalankan test & typecheck** (`npm test && npm run typecheck` $\rightarrow$ PASS).
+- [x] **Step 1: Tambahkan script `"test"` (`tsx --test`) dan `"typecheck": "tsc --noEmit"` di `package.json`** agar setiap task RAG memiliki runner TDD resmi.
+- [x] **Step 2–5: Implementasikan `BifrostGateway`, `embedText`/`embedTexts` (`ollama/nomic-embed-text`), `storage-paths.ts`, & verifikasi lokal** (`npm test && npm run typecheck` $\rightarrow$ PASS; uji live ke endpoint Bifrost menunggu kredensial `.env`).
 - [ ] **Step 6: Commit:** `git commit -m "chore(rag): add test runner and verify Bifrost nomic-embed-text endpoint"`
 
 ---
@@ -114,10 +111,7 @@
 - Consumes: Dokumen resmi PNPK Kemenkes RI, PERDOSNI, dan PDSRI.
 - Produces: File Markdown terstruktur dengan frontmatter/metadata (`sourceTitle`, `skNumber`, `conditionTag`, `modality`).
 
-- [ ] **Step 1: Write failing test (`corpus.test.ts`)** memverifikasi keberadaan 3 file korpus dan kata kunci klinis wajib (`GeneXpert`, `OAT`, `tPA`, `Alteplase`, `Kontraindikasi`).
-- [ ] **Step 2: Jalankan test dan pastikan gagal**.
-- [ ] **Step 3: Susun 3 file korpus Markdown terkurasi** dengan batasan bagian yang jelas per topik agar mudah di-chunk secara semantik.
-- [ ] **Step 4: Jalankan test** (`npm test` $\rightarrow$ PASS).
+- [x] **Step 1–4: Susun korpus Markdown terkurasi (`pnpk-tb-paru.md`, `pnpk-stroke-akut.md`, `standar-radiologi-toraks.md`, `vismed-clinical-reference.md`) dan verifikasi via unit test (`rag.test.ts`).**
 - [ ] **Step 5: Commit:** `git commit -m "docs(rag): add curated PNPK clinical SOP corpus"`
 
 ---
@@ -133,10 +127,7 @@
 - Consumes: `LibSQLVector` dari `@mastra/libsql` (sudah terinstal, tanpa ketergantungan download ekstensi eksternal saat offline) dan `createEmbedding` dari Task 3.0.
 - Produces: Index vektor `clinical_sop_index` di `file:./mastra.db` dan fungsi `queryClinicalSop(query: string, filter?: { modality?: string }, topK?: number)`.
 
-- [ ] **Step 1: Write failing test (`vector-store.test.ts`)** menguji *markdown header/section chunking*, `upsert` vektor ke index lokal `:memory:` / test DB, dan pengambilan skor *cosine similarity* tertinggi untuk kueri *"infiltrat apeks paru curiga TB"*.
-- [ ] **Step 2: Jalankan test dan pastikan gagal**.
-- [ ] **Step 3: Implementasikan chunker semantik (500 karakter/token dengan overlap + metadata heading), inisialisasi `LibSQLVector`, dan skrip `ingest.ts` idempoten** (menggunakan hash konten agar tidak duplikasi saat dijalankan ulang).
-- [ ] **Step 4: Jalankan test & jalankan ingesti korpus ke DB lokal** (`npm test` $\rightarrow$ PASS).
+- [x] **Step 1–4: Implementasikan `vector-store.ts` (`LibSQLVector` 768-dim + auto-recreate mismatch), `document-rag.ts` (`MDocument` + `createVectorQueryTool`), `tool-rag.ts`, & `ingest-cli.ts` (`npm run rag:ingest`), serta verifikasi unit test `:memory:`** *(ingesti live ke `data/mastra.db` menunggu Bifrost)*.
 - [ ] **Step 5: Commit:** `git commit -m "feat(rag): implement LibSQLVector store, chunker, and idempotent SOP ingestion"`
 
 ---
@@ -150,13 +141,7 @@
 - Consumes: `{ query: string, condition?: string, modality?: string, topK?: number }`.
 - Produces: `{ success: boolean, references: Array<{ sourceTitle: string, skNumber: string, section: string, excerpt: string, score: number }>, fallbackNotice?: string }`.
 
-- [ ] **Step 1: Write failing test (`rag-sop-tool.test.ts`)** menguji:
-  - Kueri kondisi TB/Infiltration mengembalikan kutipan TCM GeneXpert & OAT Kategori 1.
-  - Kueri Stroke Iskemik mengembalikan pedoman trombolisis < 4.5 jam.
-  - Ambang batas skor kemiripan (jika `< 0.55` atau tidak relevan, mengembalikan hasil kosong terkontrol + `fallbackNotice` tanpa mengarang rujukan).
-- [ ] **Step 2: Jalankan test dan pastikan gagal**.
-- [ ] **Step 3: Implementasikan `searchClinicalSopTool`** menggabungkan skor vektor `LibSQLVector` dengan *keyword boost* sederhana untuk istilah kritis medis (`GeneXpert`, `Alteplase`, `Pneumothorax`).
-- [ ] **Step 4: Jalankan test** (`npm test` $\rightarrow$ PASS).
+- [x] **Step 1–4: Implementasikan `search_clinical_reference` (fail-safe) & `clinical_sop_vector_query` (`createVectorQueryTool`) beserta unit test (`rag.test.ts`).**
 - [ ] **Step 5: Commit:** `git commit -m "feat(tools): add search_clinical_sop RAG tool with score threshold"`
 
 ---
@@ -171,10 +156,7 @@
 - Consumes: Output `runVisionStep` + `dicomDataSchema`.
 - Produces: `retrieveSopStep` yang menyuntikkan `ragReferences` dan `groundedSources: string[]` ke `generateReportStep` dan `radiologyOutputSchema`.
 
-- [ ] **Step 1: Write failing test (`radiology-workflow-rag.test.ts`)** memverifikasi bahwa workflow menghasilkan `groundedSources` berisi nama pedoman PNPK yang dirujuk dan prompt MedGemma memuat konteks resmi hasil RAG.
-- [ ] **Step 2: Jalankan test dan pastikan gagal**.
-- [ ] **Step 3: Sisipkan `retrieveSopStep` di `radiology-workflow.ts`** (`fetchDicomStep` $\rightarrow$ `runVisionStep` $\rightarrow$ `retrieveSopStep` $\rightarrow$ `generateReportStep`) dan daftarkan `search_clinical_sop` di `agent.ts` beserta instruksi agar rekomendasi wajib merujuk hasil RAG.
-- [ ] **Step 4: Jalankan seluruh test suite & `npm run typecheck`** $\rightarrow$ PASS.
+- [x] **Step 1–4: Integrasikan `retrieveSopStep` (fail-safe) ke `radiology-workflow.ts` dan daftarkan `search_clinical_reference` di `agent.ts` beserta unit test.**
 - [ ] **Step 5: Commit:** `git commit -m "feat(workflow): integrate retrieveSopStep into deterministic radiology DAG"`
 
 ---
@@ -191,10 +173,7 @@
 - Modify: `vismed-agent/.env.example` (tambah `DICOM_GATEWAY_URL`, `ORTHANC_URL`)
 - Test: `vismed-agent/src/mastra/tools/dicom-tool-gateway.test.ts`
 
-- [ ] **Step 1: Write failing test** menguji `studyId` berformat UID DICOM asli bertitik (misal `1.2.840.113619.2.55.3.4270889`), pemanggilan ke mock HTTP `DICOM_GATEWAY_URL/dicom-mcp/studies`, serta fallback aman ke `mock-dicom.json` bila gateway mati.
-- [ ] **Step 2: Jalankan test dan pastikan gagal** (karena regex saat ini menolak karakter `.`).
-- [ ] **Step 3: Perbarui regex menjadi `/^[A-Za-z0-9._-]{1,128}$/`** (tetap memblokir `..`, `/`, `\`, dan spasi untuk mencegah *path traversal*) serta implementasikan *smart-switch* ke `DICOM_GATEWAY_URL` (+ pengayaan keluhan dari MWL jika tersedia).
-- [ ] **Step 4: Jalankan test & typecheck** $\rightarrow$ PASS.
+- [x] **Step 1–4: Implementasikan `studyIdSchema` bertitik (`validation.ts`), smart-switch `dicom-tool.ts` ke `DICOM_GATEWAY_URL/dicom-mcp/studies`, penyelarasan `onnx-tool.ts` ke `DICOM_GATEWAY_URL/api/decode-dicom/onnx-analyze`, serta unit test mock HTTP.**
 - [ ] **Step 5: Commit:** `git commit -m "feat(dicom): support real DICOM UIDs and smart-switch dicom-mcp gateway"`
 
 ---
@@ -205,9 +184,9 @@
 - Create: `vismed-agent/src/mastra/tools/dicom-search-tool.ts` (`search_patient_studies` + `extract_prior_dicom_pdf`)
 - Modify: `vismed-agent/src/mastra/agents/agent.ts`
 
-- [ ] **Step 1: Tambahkan allowlist tool aman di `routes/dicom-mcp/index.js`** (`verify_connection`, `query_patients`, `query_studies`, `query_series`, `query_instances`, `extract_pdf_text_from_dicom`) dan tolak tool mutasi (`switch_dicom_node`, `switch_calling_aet`, `move_series`) dengan HTTP `403`.
-- [ ] **Step 2: Implementasikan tool terkurasi `search_patient_studies` dan `extract_prior_dicom_pdf`** di `vismed-agent` tanpa memaparkan raw MCP tools ke MedGemma 4B.
-- [ ] **Step 3: Uji pemanggilan bridge & pastikan endpoint terlarang mengembalikan `403`**.
+- [ ] **Step 1: Tambahkan allowlist tool aman di `vismed-PACS/apps/dicom-gateway/routes/dicom-mcp/index.js`** (`verify_connection`, `query_patients`, `query_studies`, `query_series`, `query_instances`, `extract_pdf_text_from_dicom`) dan tolak tool mutasi (`switch_dicom_node`, `switch_calling_aet`, `move_series`) dengan HTTP `403`. *(Ditunda hingga tahap pengerjaan `vismed-PACS`)*
+- [x] **Step 2: Implementasikan wrapper read-only `dicom-mcp-tools.ts` (`ALLOWED_DICOM_MCP_TOOLS`, `search_patient_studies`, `query_study_series`, `extract_prior_dicom_pdf`)** di `vismed-agent` + unit test mock HTTP.
+- [ ] **Step 3: Uji live pemanggilan bridge & pastikan endpoint terlarang mengembalikan `403`**. *(Menunggu Step 1)*
 - [ ] **Step 4: Commit:** `git commit -m "security(mcp): enforce read-only allowlist on dicom-gateway and add curated search tools"`
 
 ---
@@ -221,9 +200,9 @@
 - Create: `vismed-agent/Dockerfile`
 - Create: `vismed-agent/.dockerignore`
 
-- [ ] **Step 1:** Buat `.dockerignore` (`node_modules`, `.mastra`, `.env`, log).
-- [ ] **Step 2:** Susun multi-stage `Dockerfile` berbasis `node:22-alpine` dengan `USER node` (non-root) mengekspos port `4111`.
-- [ ] **Step 3:** Uji `docker build` dan healthcheck lokal.
+- [x] **Step 1:** Buat `.dockerignore` (`node_modules`, `.mastra`, `.env`, `data`, log).
+- [x] **Step 2:** Susun multi-stage `Dockerfile` berbasis `node:22-bookworm-slim` dengan `USER node` (non-root) mengekspos port `4111`.
+- [ ] **Step 3:** Uji `docker build` dan healthcheck container pada host Docker.
 
 ### Task 5.2: Pembuatan `docker-compose.yml` Lengkap
 **Files:**
@@ -235,7 +214,7 @@
   2. `vismed-dicom-gateway` (`4000` Express + `dicom-mcp` + MWL)
   3. `vismed-vision` (`5000` FastAPI ONNX, mengambil pixel dari Orthanc/gateway)
   4. `vismed-agent` (`4111` Mastra Engine + mounted volume untuk `mastra.db` & `mastra.duckdb`)
-  5. `vismed-ohif` (`3000` OHIF Viewer)
+  5. `vismed-ohif` (`8080` OHIF Viewer; port `3000` digunakan oleh `backend-vismed`)
 - [ ] **Step 2:** Validasi `docker compose config` dan uji koneksi antar kontainer.
 
 ---

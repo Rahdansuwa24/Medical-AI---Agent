@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { LibSQLVector } from '@mastra/libsql';
 import {
@@ -80,5 +79,14 @@ test('mengimpor src/mastra/index.ts di mode test berjalan aman dengan :memory:',
   const { mastra } = await import('../index');
   assert.ok(mastra.getAgent('agent'));
   assert.ok(mastra.getWorkflow('radiologyWorkflow'));
-  assert.ok(mastra.listGateways()?.bifrost);
+  assert.ok(mastra.getVector('vismedVector'));
+  assert.equal(mastra.getGateway('bifrost').id, 'bifrost');
+
+  const indexSource = fs.readFileSync(
+    path.resolve(import.meta.dirname, '..', 'index.ts'),
+    'utf8'
+  );
+  assert.match(indexSource, /memoryLimit:\s*'256MB'/);
+  assert.match(indexSource, /threads:\s*1/);
+  assert.equal(indexSource.includes('MastraPlatformExporter'), false);
 });

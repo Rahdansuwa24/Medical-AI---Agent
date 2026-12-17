@@ -1,20 +1,14 @@
-# Korpus Jurnal Medis Internal & Pedoman Klinis (VisMed RAG)
+# Korpus Referensi Klinis & SOP RAG (`vismed-agent`)
 
-Folder ini adalah lokasi penyimpanan dokumen sumber pengetahuan untuk `medical_journal_index` pada `LibSQLVector` (`data/mastra.db`).
+Direktori ini menyimpan dokumen klinis berbasis Markdown (`.md`) yang diindeks secara lokal oleh subsistem RAG (`src/mastra/rag/document-rag.ts`) ke dalam `LibSQLVector` (`data/mastra.db`, index `clinical_sop_docs`, dimensi `768` menggunakan model `ollama/nomic-embed-text`).
 
-## Cara Menambahkan Jurnal Medis Internal / SOP Baru
-1. Konversi jurnal medis PDF atau pedoman klinis Anda menjadi berkas teks `.md` atau `.txt` lalu simpan di dalam folder ini (`src/mastra/rag/corpus/`).
-2. *(Opsional)* Tambahkan blok *frontmatter* di bagian paling atas file agar sitasi terekam rapi di laporan MedGemma:
-   ```markdown
-   ---
-   title: Judul Jurnal atau Pedoman Klinis
-   citation: Nama Penulis / Tahun / Nomor Dokumen Internal
-   modality: DX
-   conditionTag: TUBERCULOSIS
-   ---
-   ```
-3. Jalankan perintah indeks ulang dari root `vismed-agent`:
-   ```powershell
-   npm run rag:ingest
-   ```
-   Perintah ini bersifat **idempoten** (dokumen yang diperbarui akan otomatis menggantikan *chunk* lamanya tanpa duplikasi).
+## Aturan Penambahan Dokumen Baru
+1. Gunakan format Markdown dengan heading yang jelas (`#`, `##`, `###`) agar pemotongan semantik (*chunking*) menjaga batas topik klinis.
+2. Cantumkan identitas sumber resmi di bagian atas dokumen (misalnya PNPK Kemenkes RI, PERDOSNI, PDSRI, atau SOP RS).
+3. Jangan pernah menyimpan data pasien / Protected Health Information (PHI) di dalam folder ini.
+4. File `README.md` diabaikan oleh pipeline ingesti.
+5. Setelah menambah atau memperbarui dokumen `.md`, jalankan:
+
+```bash
+npm run rag:ingest
+```

@@ -2,28 +2,27 @@ import 'dotenv/config';
 import { createOpenAI } from '@ai-sdk/openai';
 import {
   MastraModelGateway,
-  ModelRouterLanguageModel,
   type GatewayLanguageModel,
   type ProviderConfig,
 } from '@mastra/core/llm';
+import { embed, embedMany } from 'ai';
 
-function normalizeBifrostBaseUrl(rawUrl: string): string {
-  return rawUrl
+export function normalizeBifrostBaseUrl(rawUrl?: string): string {
+  return (rawUrl || '')
     .trim()
     .replace(/\/chat\/completions\/?$/, '')
     .replace(/\/+$/, '');
 }
 
 const apiKey = (process.env.BIFROST_API_KEY || '').trim();
-const baseURL = normalizeBifrostBaseUrl(process.env.BIFROST_BASE_URL || '');
+const baseURL = normalizeBifrostBaseUrl(process.env.BIFROST_BASE_URL);
 
 export const chatModelId =
   (process.env.BIFROST_CHAT_MODEL || '').trim() || 'llama.cpp/medgemma-1.5-4b-it-q4';
 export const fallbackModelId =
   (process.env.BIFROST_FALLBACK_MODEL || '').trim() || 'llama.cpp/gemma-4-12b-it-q8';
 export const embeddingModelId =
-  (process.env.BIFROST_EMBEDDING_MODEL || '').trim() ||
-  'ollama/snowflake-arctic-embed2:latest';
+  (process.env.BIFROST_EMBEDDING_MODEL || '').trim() || 'ollama/nomic-embed-text';
 
 if (!baseURL) {
   console.warn(
@@ -37,25 +36,102 @@ if (!apiKey) {
   );
 }
 
-const failClosedFetch: typeof fetch = async (input, init) => {
-  const currentBase = normalizeBifrostBaseUrl(process.env.BIFROST_BASE_URL || '');
-  if (!currentBase) {
-    throw new Error(
-      'BIFROST_BASE_URL belum dikonfigurasi di environment (.env). Permintaan LLM diblokir untuk mencegah kebocoran data.'
-    );
-  }
-  return fetch(input, init);
-};
+function createFailClosedFetch(resolvedBaseUrl: string): typeof fetch {
+  return async (input, init) => {
+    if (!resolvedBaseUrl) {
+      throw new Error(
+        'BIFROST_BASE_URL belum dikonfigurasi di environment (.env). Permintaan LLM diblokir untuk mencegah kebocoran data.'
+      );
+    }
+    return fetch(input, init);
+  };
+}
 
-export function createBifrostOpenAIProvider(options?: {
-  baseUrlOverride?: string;
-  apiKeyOverride?: string;
-  extraHeaders?: Record<string, string>;
-}) {
-  const resolvedKey = (options?.apiKeyOverride ?? process.env.BIFROST_API_KEY ?? '').trim();
-  const resolvedBase = normalizeBifrostBaseUrl(
-    options?.baseUrlOverride ?? process.env.BIFROST_BASE_URL ?? ''
-  );
+/**
+ * Custom MastraModelGateway untuk private OpenAI-compatible Bifrost AI Gateway.
+ * Menjamin fail-closed tanpa hardcoded URL eksternal serta header autentikasi x-api-key.
+ */
+export class BifrostGateway extends MastraModelGateway {
+  readonly id = 'bifrost';
+  readonly name = 'Bifrost Private AI Gateway';
+
+  async fetchProviders(): Promise<Record<string, ProviderConfig>> {
+    return {
+      'llama.cpp': {
+        name: 'Bifrost llama.cpp Clinical Runtime',
+        models: ['medgemma-1.5-4b-it-q4', 'gemma-4-12b-it-q8'],
+        apiKeyEnvVar: 'BIFROST_API_KEY',
+        apiKeyHeader: 'x-api-key',
+        gateway: this.id,
+      },
+      ollama: {
+        name: 'Bifrost Ollama Embedding Runtime',
+        models: ['nomic-embed-text'],
+        apiKeyEnvVar: 'BIFROST_API_KEY',
+        apiKeyHeader: 'x-api-key',
+        gateway: this.id,
+      },
+    };
+  }
+
+  buildUrl(_modelId: string, envVars?: Record<string, string>): string | undefined {
+    const candidate = normalizeBifrostBaseUrl(
+      envVars?.BIFROST_BASE_URL ?? process.env.BIFROST_BASE_URL
+    );
+    return candidate || undefined;
+  }
+
+  async getApiKey(_modelId: string): Promise<string> {
+    const currentApiKey = (process.env.BIFROST_API_KEY || '').trim();
+    if (!currentApiKey) {
+      throw new Error(
+        'BIFROST_API_KEY belum dikonfigurasi di environment (.env).'
+      );
+    }
+    return currentApiKey;
+  }
+
+  resolveLanguageModel({
+    modelId,
+    providerId,
+    apiKey: resolvedApiKey,
+    headers,
+  }: {
+    modelId: string;
+    providerId: string;
+    apiKey: string;
+    headers?: Record<string, string>;
+  }): GatewayLanguageModel {
+    const resolvedBaseUrl = this.buildUrl(`${providerId}/${modelId}`) || '';
+    const provider = createOpenAI({
+      baseURL: resolvedBaseUrl || 'http://127.0.0.1:0/v1',
+      apiKey: resolvedApiKey,
+      headers: {
+        'x-api-key': resolvedApiKey,
+        ...headers,
+      },
+      fetch: createFailClosedFetch(resolvedBaseUrl),
+    });
+
+    const upstreamModelId =
+      providerId && providerId !== this.id && !modelId.startsWith(`${providerId}/`)
+        ? `${providerId}/${modelId}`
+        : modelId;
+
+    return provider.chat(upstreamModelId) as unknown as GatewayLanguageModel;
+  }
+}
+
+export const bifrostGateway = new BifrostGateway();
+
+export const bifrostProvider = createOpenAI({
+  baseURL: baseURL || 'http://127.0.0.1:0/v1',
+  apiKey,
+  headers: {
+    'x-api-key': apiKey,
+  },
+  fetch: createFailClosedFetch(baseURL),
+});
 
   return createOpenAI({
     baseURL: resolvedBase || 'http://127.0.0.1:0/v1',
@@ -191,3 +267,28 @@ export const gemmaModel = bifrostProvider.chat(fallbackModelId) as any;
 
 // Model Embedding (RAG) - Menggunakan endpoint .embedding (/v1/embeddings)
 export const embeddingModel = bifrostProvider.embedding(embeddingModelId);
+
+/**
+ * Menghasilkan vektor embedding tunggal melalui Bifrost (/v1/embeddings).
+ */
+export async function embedText(text: string): Promise<number[]> {
+  const { embedding } = await embed({
+    model: embeddingModel,
+    value: text,
+  });
+  return embedding;
+}
+
+/**
+ * Menghasilkan vektor embedding batch melalui Bifrost (/v1/embeddings).
+ */
+export async function embedTexts(texts: string[]): Promise<number[][]> {
+  if (texts.length === 0) {
+    return [];
+  }
+  const { embeddings } = await embedMany({
+    model: embeddingModel,
+    values: texts,
+  });
+  return embeddings;
+}
