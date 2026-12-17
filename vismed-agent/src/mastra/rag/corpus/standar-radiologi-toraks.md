@@ -1,31 +1,21 @@
-# Standar Ekspertise Radiologi Toraks & Kegawatdaruratan Dada (PDSRI)
+# Standar Radiologi Toraks & Pedoman Penyakit Pleura (BTS 2023)
 
-**Sumber Acuan:** Standar Praktik dan Ekspertise Radiologi Toraks, Perhimpunan Dokter Spesialis Radiologi Indonesia (PDSRI).  
-**Modalitas Utama:** Foto Toraks Proyeksi PA / AP (`DX` / `CR`).
+**Sumber Acuan:** British Thoracic Society (BTS) Guideline for Pleural Disease (Thorax 2023) & Standar Ekspertise Radiologi Toraks VisMed
+**Referensi Resmi:** DOI 10.1136/thorax-2022-219784 (Full); DOI 10.1136/thorax-2023-220304 (Summary)
+**Modalitas:** DX, CR
+**Area Tubuh:** CHEST
 
-## 1. Evaluasi Kelayakan Teknis Foto Toraks
-Sebelum menafsirkan patologi, radiolog memeriksa kualitas teknis citra:
-- **Identitas & Penanda Sisi:** Kesesuaian nama/ID pasien dan marker kanan/kiri (`R`/`L`).
-- **Inspirasi Adekuat:** Diafragma kanan setinggi kosta posterior 9–10 atau kosta anterior 6.
-- **Rotasi & Posisi:** Jarak ujung medial klavikula simetris terhadap prosesus spinosus vertebra torakalis; proyeksi PA *erect* dibedakan dari AP *supine* karena AP dapat memperbesar bayangan jantung secara semu.
+## 1. Kriteria Foto Toraks Normal & Kelayakan Teknis
+Foto toraks proyeksi PA *erect* (dibedakan dari AP *supine* yang dapat memperbesar bayangan jantung secara semu) dinyatakan dalam batas normal bila: trakea berada di garis tengah (*midline*), corakan bronkovaskular paru simetris tanpa infiltrat, konsolidasi, nodul, atau massa; kedua **sinus kostofrenikus lancip**; kedua hemidiafragma licin; ukuran jantung normal dengan ***Cardiothoracic Ratio* (CTR) < 50%**; serta tulang dinding dada (kosta, klavikula) dan jaringan lunak intak tanpa fraktur atau emfisema subkutis.
 
-## 2. Kriteria Foto Toraks Normal
-Foto toraks dinyatakan dalam batas normal apabila memenuhi seluruh kriteria berikut:
-1. **Jalan Napas & Mediastinum:** Trakea berada tepat di garis tengah (*midline*), tidak tampak deviasi atau pelebaran mediastinum.
-2. **Parenkim Paru:** Corakan bronkovaskular dalam batas normal di kedua lapangan paru; tidak tampak infiltrat, konsolidasi, kavitas, massa, maupun nodul.
-3. **Pleura & Diafragma:** Kedua **sinus kostofrenikus lancip**, kedua hemidiafragma licin (hemidiafragma kanan umumnya sedikit lebih tinggi 1–2 cm dari kiri).
-4. **Jantung:** Ukuran dan bentuk jantung dalam batas normal dengan nilai **CTR < 50%** (*Cardiothoracic Ratio* pada proyeksi PA tegak).
-5. **Tulang & Jaringan Lunak:** Kosta, klavikula, skapula, dan jaringan lunak dinding dada intak tanpa fraktur atau emfisema subkutis.
+## 2. Pneumothorax & Kegawatdaruratan Pleura (BTS 2023)
+**Pneumothorax** tampak sebagai area hiperluen avaskular di perifer pleura disertai garis pleura viseralis. Bila disertai kolaps paru masif, depresi diafragma, dan pergeseran mediastinum kontralateral, curigai ***tension pneumothorax*** yang memerlukan dekompresi darurat segera. Sesuai *BTS Guideline for Pleural Disease* (2023), operasi elektif (misal *Video-Assisted Thoracoscopic Surgery* / VATS pleurodesis dan/atau bulektomi) dipertimbangkan pada **pneumothorax ipsilateral kedua**, **pneumothorax kontralateral pertama**, riwayat *tension pneumothorax* pada episode pertama, atau profesi berisiko tinggi (penyelam, pilot). Pada *persistent air leak* yang tidak layak bedah, dipertimbangkan *autologous blood pleurodesis* atau terapi endobronkial.
 
-## 3. Tanda Kegawatdaruratan Radiologi Toraks (Critical Alerts)
-- **Pneumothorax:** Tampak area hiperluen (hitam) tanpa corakan bronkovaskular di perifer pleura disertai garis pleura viseralis yang jelas. **Tension Pneumothorax** ditandai dengan kolaps paru masif, depresi hemidiafragma ipsilateral, dan pergeseran trakea/mediastinum ke sisi kontralateral — memerlukan dekompresi jarum/pemasangan WSD segera.
-- **Efusi Pleura Masif:** Opasitas homogen di hemitoraks dengan *meniscus sign*, menumpulkan sinus kostofrenikus, dan dapat mendorong mediastinum ke sisi berlawanan.
-- **Edema Paru Akut:** Infiltrat perihiler bilateral simetris (*bat-wing appearance*), garis Kerley B, disertai kardiomegali (CTR >= 50%).
+## 3. Investigasi Efusi Pleura Unilateral & Keganasan Pleura (BTS 2023)
+Pada efusi pleura unilateral yang belum terdiagnosis (tampak opasitas homogen dengan *meniscus sign* menumpulkan sinus kostofrenikus):
+- **Biopsi pleura buta (*blind non-image-guided pleural biopsy*) TIDAK BOLEH dilakukan** (*Strong recommendation*); biopsi harus dilakukan secara torakoskopik atau dipandu pencitraan (USG/CT).
+- **Biomarker serum** (termasuk NT-proBNP) tidak digunakan secara tunggal untuk menyingkirkan/menegakkan efusi pleura unilateral, keganasan pleura sekunder, atau efusi TB karena berbagai kondisi dapat koeksis.
+- **USG toraks** saat presentasi dan **CT toraks** menyeluruh direkomendasikan untuk menilai kecurigaan keganasan pleura (*pleural malignancy*).
 
-## 4. Format Baku Draf Laporan VisMed Radiology Copilot
-Setiap draf laporan radiologi wajib mengikuti urutan baku:
-1. **DATA PASIEN & MODALITAS**
-2. **TEMUAN (Findings)** — korelasi objektif antara temuan citra dan keluhan klinis.
-3. **IMPRESI (Impression)** — kesimpulan diagnostik beserta tingkat kecurigaan.
-4. **REKOMENDASI (Recommendations)** — saran pemeriksaan lanjutan atau rujukan klinis berbasis SOP resmi.
-5. **Disclaimer** — menegaskan bahwa draf AI hanya pendukung keputusan (*Human-in-the-Loop*) dan verifikasi akhir sepenuhnya berada pada dokter radiolog / DPJP.
+## 4. Infeksi Pleura (Skor RAPID) & Format Laporan Baku VisMed
+Pada kecurigaan infeksi pleura/empiema, gunakan **skor RAPID** (*Renal, Age, Purulence, Infection source, Dietary factors*) untuk stratifikasi risiko luaran klinis, dan pilih akses **VATS** dibanding torakotomi bila memerlukan pembedahan infeksi pleura. Setiap draf ekspertise toraks wajib mematuhi urutan baku: `DATA PASIEN & MODALITAS`, `TEMUAN (Findings)`, `IMPRESI (Impression)`, `REKOMENDASI (Recommendations)`, serta `Disclaimer` (*Human-in-the-Loop*).
