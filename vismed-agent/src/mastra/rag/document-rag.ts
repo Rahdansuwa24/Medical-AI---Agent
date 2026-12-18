@@ -23,6 +23,9 @@ export interface ClinicalReferenceHit {
   section: string;
   excerpt: string;
   score: number;
+  modality?: string;
+  bodyPart?: string;
+  referenceIds?: string;
 }
 
 export interface IngestClinicalCorpusOptions {
@@ -44,6 +47,8 @@ export interface QueryClinicalReferencesOptions {
   query: string;
   topK?: number;
   minScore?: number;
+  modality?: string;
+  bodyPart?: string;
   vectorStore?: LibSQLVector;
   embedder?: EmbedTextsFn;
 }
@@ -53,8 +58,66 @@ export interface QueryClinicalReferencesResult {
   fallbackNotice?: string;
 }
 
+export interface CorpusHeaderMetadata {
+  sourceTitle: string;
+  referenceIds: string;
+  modalities: string[];
+  primaryModality: string;
+  bodyPart: string;
+}
+
 export function getDefaultCorpusDir(): string {
   return path.join(findProjectRoot(), 'src', 'mastra', 'rag', 'corpus');
+}
+
+function normalizeModalityToken(raw?: string): string {
+  const token = String(raw || '').trim().toUpperCase();
+  if (token === 'EKG') return 'ECG';
+  return token;
+}
+
+function normalizeBodyPartToken(raw?: string): string {
+  const token = String(raw || '').trim().toUpperCase();
+  if (token === 'UNSPECIFIED' || token === 'UNKNOWN') return '';
+  return token;
+}
+
+/**
+ * Mengekstrak metadata header terstruktur (**Sumber Acuan:**, **Referensi Resmi:**, **Modalitas:**, **Area Tubuh:**)
+ * dari dokumen korpus Markdown agar chunk dapat difilter deterministik per modalitas.
+ */
+export function parseCorpusHeaderMetadata(
+  rawMarkdown: string,
+  fallbackTitle = 'Referensi Klinis VisMed'
+): CorpusHeaderMetadata {
+  const extractField = (label: string): string => {
+    const regex = new RegExp(`^\\*\\*${label}:\\*\\*\\s*(.+)$`, 'im');
+    const match = rawMarkdown.match(regex);
+    return match?.[1]?.trim() || '';
+  };
+
+  const titleMatch = rawMarkdown.match(/^#\s+(.+)$/m);
+  const sourceTitle = extractField('Sumber Acuan') || titleMatch?.[1]?.trim() || fallbackTitle;
+  const referenceIds = extractField('Referensi Resmi');
+  const rawModalities = extractField('Modalitas');
+  const rawBodyPart = extractField('Area Tubuh');
+
+  const modalities = Array.from(
+    new Set(
+      rawModalities
+        .split(/[,/|]+/)
+        .map((m) => normalizeModalityToken(m))
+        .filter(Boolean)
+    )
+  );
+
+  return {
+    sourceTitle,
+    referenceIds,
+    modalities,
+    primaryModality: modalities[0] || '',
+    bodyPart: normalizeBodyPartToken(rawBodyPart),
+  };
 }
 
 function inferMarkdownSection(chunkText: string, fallbackHeading: string): string {
@@ -78,8 +141,8 @@ function buildChunkId(sourceFile: string, chunkIndex: number, text: string): str
 }
 
 /**
- * Membaca seluruh file Markdown korpus klinis (kecuali README.md), melakukan chunking via MDocument,
- * membuat embedding 768-dim, dan menyimpan secara idempoten ke LibSQLVector.
+ * Membaca seluruh file Markdown korpus klinis (kecuali README.md), membersihkan stale chunks,
+ * melakukan chunking via MDocument (maxSize 650, overlap 100), dan menyimpan ke LibSQLVector 768-dim.
  */
 export async function ingestClinicalCorpus(
   options: IngestClinicalCorpusOptions = {}
@@ -96,6 +159,10 @@ export async function ingestClinicalCorpus(
       dimension,
       metric: 'cosine',
     });
+
+    if (!indexState.recreated) {
+      await vectorStore.truncateIndex({ indexName: CLINICAL_DOCS_INDEX });
+    }
 
     const entries = fs.existsSync(corpusDir)
       ? fs
@@ -119,6 +186,11 @@ export async function ingestClinicalCorpus(
       if (!rawMarkdown) {
         continue;
       }
+
+      const headerMeta = parseCorpusHeaderMetadata(
+        rawMarkdown,
+        entry.name.replace(/\.md$/i, '')
+      );
 
       const doc = MDocument.fromMarkdown(rawMarkdown, {
         sourceFile: entry.name,
@@ -148,6 +220,11 @@ export async function ingestClinicalCorpus(
           sourceFile: entry.name,
           section,
           chunkIndex: index,
+          modality: headerMeta.primaryModality,
+          modalities: headerMeta.modalities,
+          bodyPart: headerMeta.bodyPart,
+          sourceTitle: headerMeta.sourceTitle,
+          referenceIds: headerMeta.referenceIds,
           text,
         });
       });
@@ -178,7 +255,8 @@ export async function ingestClinicalCorpus(
 }
 
 /**
- * Mencari rujukan SOP klinis paling relevan di LibSQLVector secara fail-safe.
+ * Mencari rujukan SOP klinis paling relevan di LibSQLVector secara fail-safe
+ * dengan penyaringan deterministik opsional berdasarkan modality dan bodyPart.
  */
 export async function queryClinicalReferences(
   options: QueryClinicalReferencesOptions
@@ -193,6 +271,8 @@ export async function queryClinicalReferences(
 
   const topK = options.topK ?? 3;
   const minScore = options.minScore ?? 0.35;
+  const requestedModality = normalizeModalityToken(options.modality);
+  const requestedBodyPart = normalizeBodyPartToken(options.bodyPart);
   const embedder = options.embedder || embedTexts;
   const ownsVectorStore = !options.vectorStore;
   const vectorStore = options.vectorStore || createLocalVectorStore();
@@ -224,26 +304,54 @@ export async function queryClinicalReferences(
       };
     }
 
-    const hits = await vectorStore.query({
+    const hasFilter = Boolean(requestedModality || requestedBodyPart);
+    const fetchTopK = hasFilter ? Math.max(topK * 10, stats.count) : topK;
+
+    const rawHits = await vectorStore.query({
       indexName: CLINICAL_DOCS_INDEX,
       queryVector,
-      topK,
+      topK: fetchTopK,
       minScore,
     });
 
-    const references: ClinicalReferenceHit[] = hits.map((hit) => ({
+    let filteredHits = rawHits;
+
+    if (requestedModality) {
+      filteredHits = filteredHits.filter((hit) => {
+        const metaModalities = Array.isArray(hit.metadata?.modalities)
+          ? hit.metadata.modalities.map((m: unknown) => normalizeModalityToken(String(m)))
+          : [normalizeModalityToken(hit.metadata?.modality)].filter(Boolean);
+        return metaModalities.includes(requestedModality);
+      });
+    }
+
+    if (requestedBodyPart) {
+      const bodyPartMatches = filteredHits.filter(
+        (hit) => normalizeBodyPartToken(hit.metadata?.bodyPart) === requestedBodyPart
+      );
+      if (bodyPartMatches.length > 0 || !requestedModality) {
+        filteredHits = bodyPartMatches;
+      }
+    }
+
+    const references: ClinicalReferenceHit[] = filteredHits.slice(0, topK).map((hit) => ({
       id: hit.id,
-      sourceFile: String(hit.metadata?.sourceFile || 'vismed-clinical-reference.md'),
+      sourceFile: String(hit.metadata?.sourceFile || 'unknown.md'),
       section: String(hit.metadata?.section || 'Referensi Klinis'),
       excerpt: String(hit.metadata?.text || ''),
       score: Number(hit.score.toFixed(4)),
+      modality: hit.metadata?.modality ? String(hit.metadata.modality) : undefined,
+      bodyPart: hit.metadata?.bodyPart ? String(hit.metadata.bodyPart) : undefined,
+      referenceIds: hit.metadata?.referenceIds
+        ? String(hit.metadata.referenceIds)
+        : undefined,
     }));
 
     if (references.length === 0) {
       return {
         references: [],
         fallbackNotice:
-          'Tidak ditemukan kutipan SOP klinis lokal di atas ambang kemiripan. Gunakan penilaian klinis dokter penanggung jawab.',
+          'Tidak ditemukan kutipan SOP klinis lokal di atas ambang kemiripan untuk modalitas terkait. Gunakan penilaian klinis dokter penanggung jawab.',
       };
     }
 
@@ -263,15 +371,35 @@ export async function queryClinicalReferences(
 export const searchClinicalReferenceTool = createTool({
   id: 'search_clinical_reference',
   description:
-    'Mencari panduan klinis radiologi lokal (PNPK TB Kemenkes, PNPK Stroke/PERDOSNI, PDSRI Toraks) dari basis vektor on-premise untuk mendukung rekomendasi klinis tanpa halusinasi.',
+    'Mencari panduan klinis radiologi lokal (PNPK TB Kemenkes, WHO TB CAD, BTS Pleura, PNPK Stroke 2026, PNPK Kanker Paru, ESC PE/ACS, BI-RADS, ACR TI-RADS, ESGE) dengan filter modalitas/area tubuh untuk mendukung rekomendasi klinis tanpa halusinasi.',
   inputSchema: z.object({
     query: z
       .string()
       .trim()
       .min(2)
       .max(400)
-      .describe('Kata kunci temuan atau pertanyaan klinis (misal: infiltrat apeks TB TCM GeneXpert atau perdarahan intraserebral stroke)'),
-    topK: z.number().int().min(1).max(8).optional().describe('Jumlah maksimum kutipan referensi (default 3)'),
+      .describe(
+        'Kata kunci temuan atau pertanyaan klinis (misal: infiltrat apeks TB TCM GeneXpert atau perdarahan intraserebral stroke)'
+      ),
+    modality: z
+      .string()
+      .trim()
+      .max(16)
+      .optional()
+      .describe('Filter modalitas DICOM opsional (DX, CR, CT, ECG, MG, US, ES)'),
+    bodyPart: z
+      .string()
+      .trim()
+      .max(32)
+      .optional()
+      .describe('Filter area tubuh opsional (CHEST, HEAD, HEART, BREAST, THYROID, COLON)'),
+    topK: z
+      .number()
+      .int()
+      .min(1)
+      .max(8)
+      .optional()
+      .describe('Jumlah maksimum kutipan referensi (default 3)'),
   }),
   outputSchema: z.object({
     success: z.boolean(),
@@ -282,13 +410,18 @@ export const searchClinicalReferenceTool = createTool({
         section: z.string(),
         excerpt: z.string(),
         score: z.number(),
+        modality: z.string().optional(),
+        bodyPart: z.string().optional(),
+        referenceIds: z.string().optional(),
       })
     ),
     fallbackNotice: z.string().optional(),
   }),
-  execute: async ({ query, topK }) => {
+  execute: async ({ query, modality, bodyPart, topK }) => {
     const result = await queryClinicalReferences({
       query,
+      modality,
+      bodyPart,
       topK: topK ?? 3,
     });
 
@@ -317,7 +450,7 @@ export function createClinicalVectorQueryTool(
   const baseOptions = {
     id: 'clinical_sop_vector_query',
     description:
-      'Mencari potongan panduan klinis radiologi (PNPK Kemenkes, PERDOSNI, PDSRI) menggunakan pencarian semantik vektor lokal.',
+      'Mencari potongan panduan klinis radiologi (PNPK Kemenkes, WHO, BTS, ESC, ACR, ESGE) menggunakan pencarian semantik vektor lokal.',
     indexName: options.indexName || CLINICAL_DOCS_INDEX,
     model: options.model || (embeddingModel as unknown as MastraEmbeddingModel<string>),
     includeSources: true,
@@ -337,4 +470,3 @@ export function createClinicalVectorQueryTool(
 }
 
 export const clinicalVectorQueryTool = createClinicalVectorQueryTool();
-

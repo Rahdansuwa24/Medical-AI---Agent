@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { LibSQLVector } from '@mastra/libsql';
 import {
@@ -13,6 +14,7 @@ import {
   createClinicalVectorQueryTool,
   getDefaultCorpusDir,
   ingestClinicalCorpus,
+  parseCorpusHeaderMetadata,
   queryClinicalReferences,
 } from './document-rag';
 import { ingestToolCatalog, queryToolCatalog } from './tool-rag';
@@ -74,31 +76,34 @@ test('DEFAULT_EMBEDDING_DIMENSION disinkronkan ke 768 untuk ollama/nomic-embed-t
   assert.equal(DEFAULT_EMBEDDING_DIMENSION, 768);
 });
 
-test('korpus PNPK Kemenkes lengkap tersedia dan memuat kata kunci klinis wajib', () => {
+test('8 file korpus resmi lengkap tersedia dengan header metadata valid dan tanpa file ringkasan ganda', () => {
   const corpusDir = getDefaultCorpusDir();
-  const requiredFiles = [
+  const expectedFiles = [
     'pnpk-tb-paru.md',
-    'pnpk-stroke-akut.md',
     'standar-radiologi-toraks.md',
-    'vismed-clinical-reference.md',
+    'pnpk-stroke-akut.md',
+    'ct-chest-nodule-kanker.md',
+    'pedoman-ecg-acs.md',
+    'pedoman-mammografi-birads.md',
+    'pedoman-usg-tirads.md',
+    'pedoman-endoskopi-gi.md',
   ];
 
-  for (const fileName of requiredFiles) {
+  for (const fileName of expectedFiles) {
     const filePath = path.join(corpusDir, fileName);
     assert.equal(fs.existsSync(filePath), true, `File korpus wajib ada: ${fileName}`);
+    const content = fs.readFileSync(filePath, 'utf8');
+    const meta = parseCorpusHeaderMetadata(content);
+    assert.ok(meta.modalities.length >= 1, `Modalitas wajib ada di ${fileName}`);
+    assert.ok(meta.bodyPart.length >= 2, `Area Tubuh wajib ada di ${fileName}`);
+    assert.ok(meta.referenceIds.length > 0, `Referensi Resmi wajib ada di ${fileName}`);
   }
 
-  const tbContent = fs.readFileSync(path.join(corpusDir, 'pnpk-tb-paru.md'), 'utf8');
-  assert.match(tbContent, /GeneXpert/);
-  assert.match(tbContent, /OAT/);
-
-  const strokeContent = fs.readFileSync(path.join(corpusDir, 'pnpk-stroke-akut.md'), 'utf8');
-  assert.match(strokeContent, /Alteplase/);
-  assert.match(strokeContent, /Kontraindikasi/i);
-
-  const thoraxContent = fs.readFileSync(path.join(corpusDir, 'standar-radiologi-toraks.md'), 'utf8');
-  assert.match(thoraxContent, /Pneumothorax/);
-  assert.match(thoraxContent, /CTR < 50%/);
+  assert.equal(
+    fs.existsSync(path.join(corpusDir, 'vismed-clinical-reference.md')),
+    false,
+    'vismed-clinical-reference.md harus dihapus agar tidak duplikasi di topK'
+  );
 });
 
 test('ensureVectorIndex otomatis membuat ulang index jika dimensi lama tidak cocok (1024 -> 768)', async (t) => {
@@ -140,9 +145,66 @@ test('ensureVectorIndex otomatis membuat ulang index jika dimensi lama tidak coc
   assert.equal(secondResult.recreated, false);
 });
 
-test('ingestClinicalCorpus bersifat idempoten untuk 4 korpus dan queryClinicalReferences menemukan SOP TB, Stroke, & Toraks', async (t) => {
+test('ingestClinicalCorpus membersihkan stale chunks saat korpus diubah atau dihapus', async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vismed-rag-stale-'));
   const vectorStore = new LibSQLVector({
-    id: 'test-rag-docs',
+    id: 'test-rag-stale-cleanup',
+    url: ':memory:',
+  });
+  t.after(async () => {
+    await vectorStore.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  fs.writeFileSync(
+    path.join(tempDir, 'doc-a.md'),
+    '# Doc A\n**Sumber Acuan:** Uji A\n**Referensi Resmi:** TEST-A\n**Modalitas:** DX\n**Area Tubuh:** CHEST\n\n## Bagian A\nInfiltrat paru tuberkulosis GeneXpert.\n'
+  );
+  fs.writeFileSync(
+    path.join(tempDir, 'doc-b.md'),
+    '# Doc B\n**Sumber Acuan:** Uji B\n**Referensi Resmi:** TEST-B\n**Modalitas:** CT\n**Area Tubuh:** HEAD\n\n## Bagian B\nPerdarahan intraserebral hiperdens stroke.\n'
+  );
+
+  const embedder = createDeterministicEmbedder(768);
+  const firstRun = await ingestClinicalCorpus({
+    corpusDir: tempDir,
+    vectorStore,
+    embedder,
+  });
+  assert.equal(firstRun.filesProcessed, 2);
+  const countBefore = (
+    await vectorStore.describeIndex({ indexName: CLINICAL_DOCS_INDEX })
+  ).count;
+  assert.ok(countBefore >= 2);
+
+  // Hapus doc-b.md lalu re-ingest -> chunk lama doc-b harus terhapus
+  fs.unlinkSync(path.join(tempDir, 'doc-b.md'));
+  const secondRun = await ingestClinicalCorpus({
+    corpusDir: tempDir,
+    vectorStore,
+    embedder,
+  });
+  assert.equal(secondRun.filesProcessed, 1);
+  const countAfter = (
+    await vectorStore.describeIndex({ indexName: CLINICAL_DOCS_INDEX })
+  ).count;
+  assert.ok(countAfter < countBefore);
+
+  const removedHits = await queryClinicalReferences({
+    query: 'Perdarahan intraserebral hiperdens stroke',
+    minScore: 0.05,
+    vectorStore,
+    embedder,
+  });
+  assert.equal(
+    removedHits.references.some((r) => r.sourceFile === 'doc-b.md'),
+    false
+  );
+});
+
+test('ingestClinicalCorpus untuk 8 korpus dan 8 skenario retrieval lintas-modalitas bebas kebocoran', async (t) => {
+  const vectorStore = new LibSQLVector({
+    id: 'test-rag-8-corpus',
     url: ':memory:',
   });
   t.after(async () => {
@@ -150,69 +212,115 @@ test('ingestClinicalCorpus bersifat idempoten untuk 4 korpus dan queryClinicalRe
   });
 
   const embedder = createDeterministicEmbedder(768);
+  const ingestRes = await ingestClinicalCorpus({ vectorStore, embedder });
+  assert.equal(ingestRes.indexName, CLINICAL_DOCS_INDEX);
+  assert.equal(ingestRes.dimension, 768);
+  assert.equal(ingestRes.filesProcessed, 8);
+  assert.ok(ingestRes.chunksUpserted >= 24);
 
-  const firstRun = await ingestClinicalCorpus({ vectorStore, embedder });
-  assert.equal(firstRun.indexName, CLINICAL_DOCS_INDEX);
-  assert.equal(firstRun.dimension, 768);
-  assert.equal(firstRun.filesProcessed, 4);
-  assert.ok(firstRun.chunksUpserted >= 10);
+  const scenarios = [
+    {
+      name: 'CT Chest - Kanker Paru & PE',
+      query: 'CT toraks kontras staging TNM RECIST CTPA emboli paru D-dimer Wells',
+      modality: 'CT',
+      bodyPart: 'CHEST',
+      expectedFile: 'ct-chest-nodule-kanker.md',
+      forbiddenFiles: ['pedoman-usg-tirads.md', 'pnpk-stroke-akut.md'],
+      mustMatch: /TNM|CTPA|1438\/2023/i,
+    },
+    {
+      name: 'US Thyroid - ACR TI-RADS',
+      query: 'nodul tiroid hipoekoik taller-than-wide TR4 TR5 FNA 1,5 cm KGB servikal',
+      modality: 'US',
+      bodyPart: 'THYROID',
+      expectedFile: 'pedoman-usg-tirads.md',
+      forbiddenFiles: ['ct-chest-nodule-kanker.md', 'pedoman-mammografi-birads.md'],
+      mustMatch: /TI-RADS|FNA|TR4|TR5/i,
+    },
+    {
+      name: 'DX Chest - TB Paru & WHO CAD',
+      query: 'foto toraks infiltrat apeks kavitas paru TB TCM GeneXpert CAD OAT Kategori 1',
+      modality: 'DX',
+      bodyPart: 'CHEST',
+      expectedFile: 'pnpk-tb-paru.md',
+      forbiddenFiles: ['pnpk-stroke-akut.md', 'pedoman-ecg-acs.md'],
+      mustMatch: /GeneXpert|OAT|CAD/i,
+    },
+    {
+      name: 'ECG Heart - ESC ACS 2023',
+      query: 'nyeri dada akut ST elevasi 12-lead ECG hs-cTn Primary PCI 120 menit STEMI',
+      modality: 'EKG',
+      bodyPart: 'HEART',
+      expectedFile: 'pedoman-ecg-acs.md',
+      forbiddenFiles: ['standar-radiologi-toraks.md', 'ct-chest-nodule-kanker.md'],
+      mustMatch: /Primary PCI|STEMI|12-lead ECG|hs-cTn/i,
+    },
+    {
+      name: 'DX Chest - Toraks & Pleura BTS 2023',
+      query: 'pneumothorax tension efusi pleura biopsi pleura skor RAPID VATS CTR < 50%',
+      modality: 'DX',
+      bodyPart: 'CHEST',
+      expectedFile: 'standar-radiologi-toraks.md',
+      forbiddenFiles: ['pedoman-ecg-acs.md', 'pedoman-endoskopi-gi.md'],
+      mustMatch: /Pneumothorax|RAPID|VATS|biopsi pleura/i,
+    },
+    {
+      name: 'CT Head - PNPK Stroke 2026',
+      query: 'hemiparesis CT kepala tanpa kontras 20 menit Alteplase Tenecteplase 4,5 jam perdarahan intraserebral',
+      modality: 'CT',
+      bodyPart: 'HEAD',
+      expectedFile: 'pnpk-stroke-akut.md',
+      forbiddenFiles: ['ct-chest-nodule-kanker.md', 'pnpk-tb-paru.md'],
+      mustMatch: /Alteplase|Tenecteplase|KONTRAINDIKASI MUTLAK|20 menit/i,
+    },
+    {
+      name: 'MG Breast - PNPK Kanker Payudara BI-RADS',
+      query: 'mamografi CC MLO massa stelata mikrokalsifikasi Egan BI-RADS 4 biopsi patologi',
+      modality: 'MG',
+      bodyPart: 'BREAST',
+      expectedFile: 'pedoman-mammografi-birads.md',
+      forbiddenFiles: ['pnpk-stroke-akut.md', 'pedoman-usg-tirads.md'],
+      mustMatch: /BI-RADS|Egan|biopsi/i,
+    },
+    {
+      name: 'ES Colon - ESGE Polipektomi 2024',
+      query: 'polip sesil kolon 7 mm Cold Snare Polypectomy cold biopsy forceps EMR 20 mm',
+      modality: 'ES',
+      bodyPart: 'COLON',
+      expectedFile: 'pedoman-endoskopi-gi.md',
+      forbiddenFiles: ['ct-chest-nodule-kanker.md', 'pedoman-ecg-acs.md'],
+      mustMatch: /Cold Snare|EMR|biopsy forceps/i,
+    },
+  ];
 
-  const countAfterFirst = (
-    await vectorStore.describeIndex({ indexName: CLINICAL_DOCS_INDEX })
-  ).count;
+  for (const s of scenarios) {
+    const res = await queryClinicalReferences({
+      query: s.query,
+      modality: s.modality,
+      bodyPart: s.bodyPart,
+      topK: 3,
+      minScore: 0.05,
+      vectorStore,
+      embedder,
+    });
 
-  const secondRun = await ingestClinicalCorpus({ vectorStore, embedder });
-  const countAfterSecond = (
-    await vectorStore.describeIndex({ indexName: CLINICAL_DOCS_INDEX })
-  ).count;
-  assert.equal(secondRun.chunksUpserted, firstRun.chunksUpserted);
-  assert.equal(countAfterSecond, countAfterFirst);
-
-  const tbHits = await queryClinicalReferences({
-    query: 'infiltrat apeks kavitas paru curiga TB konfirmasi TCM GeneXpert OAT Kategori 1',
-    topK: 4,
-    minScore: 0.1,
-    vectorStore,
-    embedder,
-  });
-  assert.ok(tbHits.references.length > 0);
-  assert.ok(
-    tbHits.references.some(
-      (r) => r.excerpt.includes('GeneXpert') || r.excerpt.includes('OAT')
-    )
-  );
-
-  const strokeHits = await queryClinicalReferences({
-    query: 'stroke hemoragik perdarahan intraserebral trombolisis alteplase kontraindikasi',
-    topK: 4,
-    minScore: 0.1,
-    vectorStore,
-    embedder,
-  });
-  assert.ok(strokeHits.references.length > 0);
-  assert.ok(
-    strokeHits.references.some(
-      (r) =>
-        r.excerpt.includes('Alteplase') ||
-        r.excerpt.includes('KONTRAINDIKASI') ||
-        r.excerpt.includes('perdarahan intraserebral')
-    )
-  );
-
-  const thoraxHits = await queryClinicalReferences({
-    query: 'Pneumothorax sinus kostofrenikus lancip CTR kurang dari 50%',
-    topK: 4,
-    minScore: 0.1,
-    vectorStore,
-    embedder,
-  });
-  assert.ok(thoraxHits.references.length > 0);
-  assert.ok(
-    thoraxHits.references.some(
-      (r) =>
-        r.excerpt.includes('Pneumothorax') || r.excerpt.includes('CTR < 50%')
-    )
-  );
+    assert.ok(res.references.length > 0, `Harus ada hasil untuk skenario: ${s.name}`);
+    assert.ok(
+      res.references.some((r) => r.sourceFile === s.expectedFile),
+      `Skenario "${s.name}" harus mengambil ${s.expectedFile}, dapat: ${res.references.map((r) => r.sourceFile).join(', ')}`
+    );
+    for (const forbidden of s.forbiddenFiles) {
+      assert.equal(
+        res.references.some((r) => r.sourceFile === forbidden),
+        false,
+        `Skenario "${s.name}" dilarang bocor ke ${forbidden}`
+      );
+    }
+    assert.ok(
+      res.references.some((r) => s.mustMatch.test(r.excerpt)),
+      `Skenario "${s.name}" harus memuat konten kritis ${s.mustMatch}`
+    );
+  }
 });
 
 test('createClinicalVectorQueryTool (@mastra/rag) mengeksekusi query lokal ke LibSQLVector', async (t) => {
