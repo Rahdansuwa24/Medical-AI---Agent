@@ -26,15 +26,20 @@ test('bifrost.ts tidak mengandung hardcoded fallback URL eksternal', () => {
   assert.equal(bifrostSource.includes('api.openai.com'), false);
 });
 
-test('bifrost.ts mengekspor model chat, fallback, dan embedding sesuai env (default nomic-embed-text)', () => {
+test('bifrost.ts mengekspor model chat, fallback (dari .env), dan embedding sesuai env (default nomic-embed-text)', () => {
   assert.ok(chatModelId.length > 0);
-  assert.ok(fallbackModelId.length > 0);
   assert.ok(embeddingModelId.length > 0);
   if (!process.env.BIFROST_EMBEDDING_MODEL) {
     assert.equal(embeddingModelId, 'ollama/nomic-embed-text');
   }
   assert.equal(medGemmaModel.modelId, chatModelId);
-  assert.equal(gemmaModel.modelId, fallbackModelId);
+  if (process.env.BIFROST_FALLBACK_MODEL) {
+    assert.ok(fallbackModelId.length > 0);
+    assert.equal(gemmaModel?.modelId, fallbackModelId);
+  } else {
+    assert.equal(fallbackModelId, '');
+    assert.equal(gemmaModel, undefined);
+  }
   assert.equal(embeddingModel.modelId, embeddingModelId);
   assert.equal(typeof embedText, 'function');
   assert.equal(typeof embedTexts, 'function');

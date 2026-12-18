@@ -19,8 +19,7 @@ const baseURL = normalizeBifrostBaseUrl(process.env.BIFROST_BASE_URL);
 
 export const chatModelId =
   (process.env.BIFROST_CHAT_MODEL || '').trim() || 'llama.cpp/medgemma-1.5-4b-it-q4';
-export const fallbackModelId =
-  (process.env.BIFROST_FALLBACK_MODEL || '').trim() || 'llama.cpp/gemma-4-12b-it-q8';
+export const fallbackModelId = (process.env.BIFROST_FALLBACK_MODEL || '').trim();
 export const embeddingModelId =
   (process.env.BIFROST_EMBEDDING_MODEL || '').trim() || 'ollama/nomic-embed-text';
 
@@ -56,22 +55,30 @@ export class BifrostGateway extends MastraModelGateway {
   readonly name = 'Bifrost Private AI Gateway';
 
   async fetchProviders(): Promise<Record<string, ProviderConfig>> {
-    return {
-      'llama.cpp': {
-        name: 'Bifrost llama.cpp Clinical Runtime',
-        models: ['medgemma-1.5-4b-it-q4', 'gemma-4-12b-it-q8'],
-        apiKeyEnvVar: 'BIFROST_API_KEY',
-        apiKeyHeader: 'x-api-key',
-        gateway: this.id,
-      },
-      ollama: {
-        name: 'Bifrost Ollama Embedding Runtime',
-        models: ['nomic-embed-text'],
-        apiKeyEnvVar: 'BIFROST_API_KEY',
-        apiKeyHeader: 'x-api-key',
-        gateway: this.id,
-      },
-    };
+    const providers: Record<string, ProviderConfig> = {};
+    const configuredModels = [chatModelId, fallbackModelId, embeddingModelId].filter(Boolean);
+
+    for (const fullModelId of configuredModels) {
+      const slashIndex = fullModelId.indexOf('/');
+      const providerId = slashIndex > 0 ? fullModelId.slice(0, slashIndex) : this.id;
+      const modelName = slashIndex > 0 ? fullModelId.slice(slashIndex + 1) : fullModelId;
+
+      if (!providers[providerId]) {
+        providers[providerId] = {
+          name: `Bifrost ${providerId} Runtime`,
+          models: [],
+          apiKeyEnvVar: 'BIFROST_API_KEY',
+          apiKeyHeader: 'x-api-key',
+          gateway: this.id,
+        };
+      }
+
+      if (!providers[providerId].models.includes(modelName)) {
+        providers[providerId].models.push(modelName);
+      }
+    }
+
+    return providers;
   }
 
   buildUrl(_modelId: string, envVars?: Record<string, string>): string | undefined {
@@ -136,8 +143,10 @@ export const bifrostProvider = createOpenAI({
 // Model Medis Spesialis (MedGemma) - Menggunakan endpoint .chat (/v1/chat/completions)
 export const medGemmaModel = bifrostProvider.chat(chatModelId) as any;
 
-// Model Penalaran Umum (Fallback) - Menggunakan endpoint .chat (/v1/chat/completions)
-export const gemmaModel = bifrostProvider.chat(fallbackModelId) as any;
+// Model Fallback Opsional - Sepenuhnya bergantung pada BIFROST_FALLBACK_MODEL di .env
+export const gemmaModel = fallbackModelId
+  ? (bifrostProvider.chat(fallbackModelId) as any)
+  : undefined;
 
 // Model Embedding (RAG) - Menggunakan endpoint .embedding (/v1/embeddings)
 export const embeddingModel = bifrostProvider.embedding(embeddingModelId);
