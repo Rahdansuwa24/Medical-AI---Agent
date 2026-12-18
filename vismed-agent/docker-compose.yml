@@ -1,0 +1,21 @@
+services:
+  vismed-agent:
+    build: .
+    container_name: vismed-agent
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "${AGENT_PORT:-4111}:4111"
+    volumes:
+      - vismed-agent-data:/app/data
+    networks:
+      - vismed-pacs
+
+volumes:
+  vismed-agent-data:
+
+networks:
+  vismed-pacs:
+    external: true
+    name: ${VISMED_PACS_NETWORK:-vismed-pacs_default}
