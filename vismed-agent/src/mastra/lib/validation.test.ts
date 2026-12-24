@@ -59,12 +59,24 @@ test('tool dan workflow inputSchema mendukung DICOM UID bertitik secara konsiste
   assert.equal(radiologyInputSchema.safeParse({ studyId: traversal }).success, false);
 });
 
-test('fetchDicomMetadataTool mengembalikan data mock valid dan menolak UID tidak terdaftar secara aman', async (t) => {
+test('fetchDicomMetadataTool memakai simulasi dengan flag eksplisit dan menolak UID tidak terdaftar', async (t) => {
+  const previousFlag = process.env.ALLOW_MOCK_FALLBACK;
+  t.after(() => {
+    if (previousFlag === undefined) {
+      delete process.env.ALLOW_MOCK_FALLBACK;
+    } else {
+      process.env.ALLOW_MOCK_FALLBACK = previousFlag;
+    }
+  });
+  process.env.ALLOW_MOCK_FALLBACK = 'true';
+
   t.mock.method(globalThis, 'fetch', async () => {
     throw new TypeError('offline');
   });
   const found = await (fetchDicomMetadataTool as any).execute({ studyId: 'STUDY_TB_001' });
   assert.equal(found.success, true);
+  assert.equal(found.source, 'mock_data');
+  assert.match(found.message, /data simulasi lokal/i);
   assert.equal(found.data.modality, 'DX');
 
   const notFound = await (fetchDicomMetadataTool as any).execute({

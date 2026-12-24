@@ -259,11 +259,36 @@ test('fetchDicomMetadataTool memakai live dicom-gateway bila tersedia dan melapo
   assert.equal(missing.source, 'dicom_gateway');
   assert.match(missing.message, /tidak ditemukan di PACS/);
   assert.equal(missing.data, undefined);
+});
 
-  process.env.DICOM_GATEWAY_URL = 'http://127.0.0.1:1';
-  const offline = await (fetchDicomMetadataTool as any).execute({ studyId: '1.2.3' });
-  assert.equal(offline.success, false);
-  assert.match(offline.message, /tidak terjangkau atau timeout/);
+test('fetchDicomMetadataTool gagal tanpa data simulasi saat gateway offline dan fallback nonaktif', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => {
+    throw new TypeError('offline');
+  });
+  const previousFlag = process.env.ALLOW_MOCK_FALLBACK;
+  t.after(() => {
+    if (previousFlag === undefined) {
+      delete process.env.ALLOW_MOCK_FALLBACK;
+    } else {
+      process.env.ALLOW_MOCK_FALLBACK = previousFlag;
+    }
+  });
+
+  for (const flag of [undefined, 'false']) {
+    if (flag === undefined) {
+      delete process.env.ALLOW_MOCK_FALLBACK;
+    } else {
+      process.env.ALLOW_MOCK_FALLBACK = flag;
+    }
+
+    for (const studyId of ['STUDY_TB_001', 'STUDY_STROKE_002']) {
+      const result = await (fetchDicomMetadataTool as any).execute({ studyId });
+      assert.equal(result.success, false);
+      assert.equal(result.source, 'dicom_gateway');
+      assert.equal(result.data, undefined);
+      assert.match(result.message, /tidak terjangkau atau timeout/);
+    }
+  }
 });
 
 test('agent mendaftarkan tool read-only terkurasi dan retrieveSopStep berjalan fail-safe tanpa Bifrost', async () => {

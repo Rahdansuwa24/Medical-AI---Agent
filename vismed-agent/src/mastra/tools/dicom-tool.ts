@@ -1,6 +1,6 @@
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
-import mockDicom from '../mocks/mock-dicom.json';
+import { isMockFallbackEnabled } from '../lib/mock-fallback';
 import { studyIdSchema } from '../lib/validation';
 import {
   fetchJsonWithTimeout,
@@ -46,7 +46,7 @@ function mapGatewayStudyToMetadata(studyId: string, rawStudy: Record<string, any
 export const fetchDicomMetadataTool = createTool({
   id: 'fetch_dicom_metadata',
   description:
-    'Mengambil metadata pasien dan modalitas citra DICOM dari PACS (via dicom-gateway atau fallback mock tervalidasi) berdasarkan ID pemeriksaan (studyId).',
+    'Mengambil metadata pasien dan modalitas citra DICOM dari PACS melalui dicom-gateway berdasarkan studyId. Fallback simulasi lokal hanya tersedia dengan ALLOW_MOCK_FALLBACK=true.',
   inputSchema: z.object({
     studyId: studyIdSchema,
   }),
@@ -131,6 +131,11 @@ export const fetchDicomMetadataTool = createTool({
       console.warn('[fetch_dicom_metadata] Dicom-gateway tidak terjangkau atau timeout.');
     }
 
+    if (!isMockFallbackEnabled()) {
+      return { success: false, source: 'dicom_gateway', message };
+    }
+
+    const { default: mockDicom } = await import('../mocks/mock-dicom.json');
     if (!Object.prototype.hasOwnProperty.call(mockDicom, studyId)) {
       return {
         success: false,

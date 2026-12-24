@@ -1,6 +1,6 @@
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
-import mockOnnx from '../mocks/mock-onnx.json';
+import { isMockFallbackEnabled } from '../lib/mock-fallback';
 import { studyIdSchema } from '../lib/validation';
 
 function parseTimeoutMs(rawValue: string | undefined, fallbackMs: number): number {
@@ -137,7 +137,11 @@ export const runOnnxVisionTool = createTool({
       console.warn('[run_onnx_vision_inference]', message);
     }
 
-    // Fallback aman ke data mock (mencegah prototype pollution)
+    if (!isMockFallbackEnabled()) {
+      return { success: false, source: 'live_dicom_gateway_onnx', message };
+    }
+
+    const { default: mockOnnx } = await import('../mocks/mock-onnx.json');
     if (!Object.prototype.hasOwnProperty.call(mockOnnx, studyId)) {
       return {
         source: 'mock_data',

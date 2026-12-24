@@ -165,7 +165,7 @@ test('runOnnxVisionTool menangani status domain_mismatch dari dicom-gateway seca
   assert.match(result.data.recommendationAlert, /Mismatch/i);
 });
 
-test('runOnnxVisionTool fallback ke mock-onnx.json saat gateway mengembalikan 502 (onnx-vision down)', async (t) => {
+test('runOnnxVisionTool memakai simulasi hanya dengan flag eksplisit saat gateway mengembalikan 502', async (t) => {
   const { server, url } = await startMockGateway((req, res) => {
     if (req.url === '/api/decode-dicom/health') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -194,11 +194,38 @@ test('runOnnxVisionTool fallback ke mock-onnx.json saat gateway mengembalikan 50
     await closeServer(server);
   });
 
+  const previousFlag = process.env.ALLOW_MOCK_FALLBACK;
+  t.after(() => {
+    if (previousFlag === undefined) {
+      delete process.env.ALLOW_MOCK_FALLBACK;
+    } else {
+      process.env.ALLOW_MOCK_FALLBACK = previousFlag;
+    }
+  });
+
+  for (const flag of [undefined, 'false']) {
+    if (flag === undefined) {
+      delete process.env.ALLOW_MOCK_FALLBACK;
+    } else {
+      process.env.ALLOW_MOCK_FALLBACK = flag;
+    }
+
+    for (const studyId of ['STUDY_TB_001', 'STUDY_STROKE_002']) {
+      const result = await (runOnnxVisionTool as any).execute({ studyId });
+      assert.equal(result.success, false);
+      assert.equal(result.source, 'live_dicom_gateway_onnx');
+      assert.equal(result.data, undefined);
+      assert.match(result.message, /inferensi ONNX dari dicom-gateway tidak tersedia/);
+    }
+  }
+
+  process.env.ALLOW_MOCK_FALLBACK = 'true';
   const fallbackValid = await (runOnnxVisionTool as any).execute({
     studyId: 'STUDY_TB_001',
   });
   assert.equal(fallbackValid.source, 'mock_data');
   assert.equal(fallbackValid.success, true);
+  assert.match(fallbackValid.message, /data simulasi lokal/i);
   assert.equal(fallbackValid.data.prediction, 'Tuberculosis Suspected');
 
   const fallbackUnknown = await (runOnnxVisionTool as any).execute({
@@ -208,7 +235,17 @@ test('runOnnxVisionTool fallback ke mock-onnx.json saat gateway mengembalikan 50
   assert.equal(fallbackUnknown.success, false);
 });
 
-test('runOnnxVisionTool fallback aman saat DICOM_GATEWAY_URL tidak dapat dijangkau', async (t) => {
+test('runOnnxVisionTool memakai simulasi dengan flag eksplisit saat gateway tidak dapat dijangkau', async (t) => {
+  const previousFlag = process.env.ALLOW_MOCK_FALLBACK;
+  t.after(() => {
+    if (previousFlag === undefined) {
+      delete process.env.ALLOW_MOCK_FALLBACK;
+    } else {
+      process.env.ALLOW_MOCK_FALLBACK = previousFlag;
+    }
+  });
+  process.env.ALLOW_MOCK_FALLBACK = 'true';
+
   const prevUrl = process.env.DICOM_GATEWAY_URL;
   const prevHealthTimeout = process.env.ONNX_HEALTH_TIMEOUT_MS;
   process.env.DICOM_GATEWAY_URL = 'http://127.0.0.1:1';
