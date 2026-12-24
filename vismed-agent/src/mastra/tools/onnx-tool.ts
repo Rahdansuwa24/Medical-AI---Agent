@@ -60,6 +60,8 @@ export const runOnnxVisionTool = createTool({
     const healthTimeoutMs = parseTimeoutMs(process.env.ONNX_HEALTH_TIMEOUT_MS, 1500);
     const analyzeTimeoutMs = parseTimeoutMs(process.env.ONNX_ANALYZE_TIMEOUT_MS, 25000);
 
+    let message = 'Hasil inferensi ONNX dari dicom-gateway tidak tersedia.';
+
     // Smart Switch: Cek kesehatan jalur decode-dicom pada dicom-gateway lalu panggil /api/decode-dicom/onnx-analyze
     try {
       const controller = new AbortController();
@@ -90,11 +92,18 @@ export const runOnnxVisionTool = createTool({
             }
           );
 
+          if (analyzeRes.status === 404) {
+            return { success: false, source: 'live_dicom_gateway_onnx', message: 'Study ID tidak ditemukan di PACS.' };
+          }
           if (analyzeRes.ok) {
             const payload = (await analyzeRes.json()) as any;
             const agentResult = payload?.agentResult;
 
-            if (agentResult && typeof agentResult === 'object') {
+            if (
+              typeof agentResult?.prediction === 'string' &&
+              agentResult.prediction.trim() &&
+              Number.isFinite(agentResult.confidence)
+            ) {
               return {
                 source: 'live_dicom_gateway_onnx',
                 success: true,
@@ -102,8 +111,8 @@ export const runOnnxVisionTool = createTool({
                   studyId: agentResult.studyId || studyId,
                   modelUsed: agentResult.modelUsed || payload.domain || 'unknown',
                   modality: agentResult.modality || modality,
-                  prediction: agentResult.prediction || 'NO_SIGNIFICANT_FINDING',
-                  confidence: Number(agentResult.confidence ?? 0),
+                  prediction: agentResult.prediction,
+                  confidence: agentResult.confidence,
                   findings: Array.isArray(agentResult.findings)
                     ? agentResult.findings.map((item: any) => ({
                         finding: String(item?.finding || item?.label || 'Unknown'),
@@ -121,8 +130,11 @@ export const runOnnxVisionTool = createTool({
           clearTimeout(analyzeTimeoutId);
         }
       }
-    } catch {
-      // Jika dicom-gateway atau service ONNX tidak aktif / timeout, otomatis fallback ke data mock
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) {
+        message = 'Dicom-gateway tidak terjangkau atau timeout.';
+      }
+      console.warn('[run_onnx_vision_inference]', message);
     }
 
     // Fallback aman ke data mock (mencegah prototype pollution)
@@ -130,7 +142,7 @@ export const runOnnxVisionTool = createTool({
       return {
         source: 'mock_data',
         success: false,
-        message: `Hasil analisis ONNX untuk Study ID "${studyId}" tidak ditemukan. Disarankan evaluasi radiologis manual oleh dokter spesialis.`,
+        message,
       };
     }
 
@@ -139,6 +151,7 @@ export const runOnnxVisionTool = createTool({
     return {
       source: 'mock_data',
       success: true,
+      message: message + ' Data simulasi lokal.',
       data: mockResult,
     };
   },

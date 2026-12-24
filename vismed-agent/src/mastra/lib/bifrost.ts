@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { createOpenAI } from '@ai-sdk/openai';
+import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import {
   MastraModelGateway,
   type GatewayLanguageModel,
@@ -147,6 +148,99 @@ export const medGemmaModel = bifrostProvider.chat(chatModelId) as any;
 export const gemmaModel = fallbackModelId
   ? (bifrostProvider.chat(fallbackModelId) as any)
   : undefined;
+
+export interface AllowedChatModelOption {
+  id: string;
+  label: string;
+  provider: string;
+}
+
+export interface AllowedChatModelsResponse {
+  defaultModel: string;
+  models: AllowedChatModelOption[];
+}
+
+function formatModelLabel(rawName: string): string {
+  const cleaned = rawName
+    .replace(/(?:-(?:it|instruct|chat|base|fp16|bf16|q[0-9]+(?:_[a-z0-9]+)?))+$/i, '')
+    .replace(/-a[0-9]+b$/i, '');
+
+  return cleaned
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map(part => {
+      if (/^medgemma$/i.test(part)) return 'MedGemma';
+      if (/^[0-9]+(?:\.[0-9]+)?b$/i.test(part)) return part.toUpperCase();
+      if (/^[0-9]+(?:\.[0-9]+)*$/.test(part)) return part;
+      return part.charAt(0).toUpperCase() + part.slice(1);
+    })
+    .join(' ');
+}
+
+export function formatChatModelOption(fullModelId: string): AllowedChatModelOption {
+  const slashIndex = fullModelId.indexOf('/');
+  const provider = slashIndex > 0 ? fullModelId.slice(0, slashIndex) : 'bifrost';
+  const rawName = slashIndex > 0 ? fullModelId.slice(slashIndex + 1) : fullModelId;
+
+  return {
+    id: fullModelId,
+    label: formatModelLabel(rawName) || fullModelId,
+    provider,
+  };
+}
+
+export function getAllowedChatModelIds(): string[] {
+  return Array.from(new Set([chatModelId, fallbackModelId].filter(Boolean)));
+}
+
+export function getAllowedChatModelsConfig(): AllowedChatModelsResponse {
+  const models = getAllowedChatModelIds().map(formatChatModelOption);
+  return {
+    defaultModel: chatModelId,
+    models,
+  };
+}
+
+export function isAllowedChatModel(modelId: string): boolean {
+  return getAllowedChatModelIds().includes(modelId);
+}
+
+export function resolveChatModel(requestedModelId?: unknown): any {
+  if (requestedModelId === undefined || requestedModelId === null || requestedModelId === '') {
+    return medGemmaModel;
+  }
+
+  if (typeof requestedModelId !== 'string') {
+    throw new MastraError({
+      id: 'VISMED_INVALID_MODEL',
+      text: 'Model AI yang dipilih harus berupa string yang valid.',
+      domain: ErrorDomain.MASTRA_SERVER,
+      category: ErrorCategory.USER,
+      details: { status: 400 },
+    });
+  }
+
+  const trimmed = requestedModelId.trim();
+  if (!trimmed) {
+    return medGemmaModel;
+  }
+
+  if (trimmed === chatModelId) {
+    return medGemmaModel;
+  }
+
+  if (fallbackModelId && trimmed === fallbackModelId && gemmaModel) {
+    return gemmaModel;
+  }
+
+  throw new MastraError({
+    id: 'VISMED_MODEL_NOT_ALLOWED',
+    text: `Model "${trimmed}" tidak termasuk dalam daftar model yang diizinkan.`,
+    domain: ErrorDomain.MASTRA_SERVER,
+    category: ErrorCategory.USER,
+    details: { status: 400 },
+  });
+}
 
 // Model Embedding (RAG) - Menggunakan endpoint .embedding (/v1/embeddings)
 export const embeddingModel = bifrostProvider.embedding(embeddingModelId);

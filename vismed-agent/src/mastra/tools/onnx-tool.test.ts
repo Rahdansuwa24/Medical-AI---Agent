@@ -232,5 +232,7 @@ test('runOnnxVisionTool fallback aman saat DICOM_GATEWAY_URL tidak dapat dijangk
   });
   assert.equal(result.source, 'mock_data');
   assert.equal(result.success, true);
+  assert.match(result.message, /tidak terjangkau atau timeout/);
+  assert.match(result.message, /simulasi/);
   assert.equal(result.data.modelUsed, 'ct_brain_stroke');
 });

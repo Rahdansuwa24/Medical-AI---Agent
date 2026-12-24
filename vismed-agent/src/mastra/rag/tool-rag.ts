@@ -27,7 +27,7 @@ export const VISMED_TOOL_CATALOG: readonly VismedToolCatalogEntry[] = [
       'Gunakan pada awal analisis pemeriksaan pasien berdasarkan StudyInstanceUID atau studyId.',
   },
   {
-    id: 'run_onnx_vision',
+    id: 'run_onnx_vision_inference',
     category: 'vision_ai',
     accessMode: 'read_only',
     description:

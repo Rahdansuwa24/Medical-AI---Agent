@@ -11,10 +11,17 @@ import {
   embeddingModel,
   embeddingModelId,
   fallbackModelId,
+  formatChatModelOption,
   gemmaModel,
+  getAllowedChatModelsConfig,
+  isAllowedChatModel,
   medGemmaModel,
   normalizeBifrostBaseUrl,
+  resolveChatModel,
 } from './bifrost';
+import { RequestContext } from '@mastra/core/request-context';
+import { agent } from '../agents/agent';
+import { handleGetModels, handleValidateModelMiddleware } from '../index';
 
 test('bifrost.ts tidak mengandung hardcoded fallback URL eksternal', () => {
   const bifrostSource = fs.readFileSync(
@@ -82,4 +89,94 @@ test('BifrostGateway extends MastraModelGateway dengan normalisasi URL, fail-clo
     id: 'bifrost',
     name: 'Bifrost Private AI Gateway',
   });
+});
+
+test('getAllowedChatModelsConfig dan resolveChatModel memvalidasi whitelist secara ketat tanpa leak secret', async () => {
+  assert.deepEqual(formatChatModelOption('vllm/qwen4-35b-a3b'), {
+    id: 'vllm/qwen4-35b-a3b',
+    label: 'Qwen4 35B',
+    provider: 'vllm',
+  });
+  assert.deepEqual(formatChatModelOption('llama.cpp/medgemma-1.5-4b-it-q4'), {
+    id: 'llama.cpp/medgemma-1.5-4b-it-q4',
+    label: 'MedGemma 1.5 4B',
+    provider: 'llama.cpp',
+  });
+
+  const config = getAllowedChatModelsConfig();
+  assert.equal(config.defaultModel, chatModelId);
+  assert.ok(config.models.length >= 1);
+  assert.equal(config.models[0].id, chatModelId);
+  assert.equal('apiKey' in (config as any), false);
+  assert.equal('baseURL' in (config as any), false);
+
+  assert.equal(isAllowedChatModel(chatModelId), true);
+  assert.equal(isAllowedChatModel('openai/gpt-4o'), false);
+
+  assert.equal(resolveChatModel(undefined), medGemmaModel);
+  assert.equal(resolveChatModel(''), medGemmaModel);
+  assert.equal(resolveChatModel(chatModelId), medGemmaModel);
+  if (fallbackModelId && gemmaModel) {
+    assert.equal(resolveChatModel(fallbackModelId), gemmaModel);
+  }
+
+  assert.throws(
+    () => resolveChatModel('openai/gpt-4o'),
+    (err: any) => err?.details?.status === 400
+  );
+
+  const ctx = new RequestContext();
+  ctx.set('modelId', chatModelId);
+  const resolvedFromAgent = await agent.getModel({ requestContext: ctx });
+  assert.equal((resolvedFromAgent as any).modelId, chatModelId);
+});
+
+test('modelsApiRoute mengembalikan daftar model dan validateModelMiddleware menolak model di luar whitelist dengan 400', async () => {
+  let statusCode = 200;
+  let jsonBody: any = null;
+  const mockContext = (method: string, bodyObj?: unknown) => {
+    const raw = new Request('http://localhost/api/agents/agent/stream', {
+      method,
+      headers: { 'content-type': 'application/json' },
+      body: bodyObj !== undefined ? JSON.stringify(bodyObj) : undefined,
+    });
+    return {
+      req: {
+        method,
+        header: (name: string) => (name.toLowerCase() === 'content-type' ? 'application/json' : undefined),
+        raw,
+      },
+      json: (data: unknown, status = 200) => {
+        statusCode = status;
+        jsonBody = data;
+        return new Response(JSON.stringify(data), { status });
+      },
+    } as any;
+  };
+
+  handleGetModels(mockContext('GET'));
+  assert.equal(statusCode, 200);
+  assert.equal(jsonBody.defaultModel, chatModelId);
+  assert.ok(Array.isArray(jsonBody.models));
+
+  let nextCalled = false;
+  await handleValidateModelMiddleware(
+    mockContext('POST', { requestContext: { modelId: chatModelId } }),
+    async () => {
+      nextCalled = true;
+    }
+  );
+  assert.equal(nextCalled, true);
+
+  nextCalled = false;
+  statusCode = 200;
+  await handleValidateModelMiddleware(
+    mockContext('POST', { requestContext: { modelId: 'external/unauthorized-model' } }),
+    async () => {
+      nextCalled = true;
+    }
+  );
+  assert.equal(nextCalled, false);
+  assert.equal(statusCode, 400);
+  assert.ok(typeof jsonBody?.error === 'string');
 });

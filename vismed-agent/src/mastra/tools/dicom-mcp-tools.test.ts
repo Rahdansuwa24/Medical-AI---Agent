@@ -192,7 +192,7 @@ test('tools read-only dicom-mcp menangani gateway offline tanpa crash', async (t
   assert.match(res.message, /Gagal terhubung/i);
 });
 
-test('fetchDicomMetadataTool memakai live dicom-gateway bila tersedia dan fallback ke mock-dicom.json bila tidak', async (t) => {
+test('fetchDicomMetadataTool memakai live dicom-gateway bila tersedia dan melaporkan studi yang tidak ditemukan', async (t) => {
   const { server, url } = await startMockGateway((req, res) => {
     if (req.url === '/dicom-mcp/health') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -252,18 +252,24 @@ test('fetchDicomMetadataTool memakai live dicom-gateway bila tersedia dan fallba
   assert.equal(liveRes.source, 'dicom_gateway');
   assert.equal(liveRes.data.patientId, 'P-LIVE-001');
 
-  const fallbackRes = await (fetchDicomMetadataTool as any).execute({
+  const missing = await (fetchDicomMetadataTool as any).execute({
     studyId: 'STUDY_TB_001',
   });
-  assert.equal(fallbackRes.success, true);
-  assert.equal(fallbackRes.source, 'mock_data');
-  assert.equal(fallbackRes.data.patientId, 'PA-2026-089');
+  assert.equal(missing.success, false);
+  assert.equal(missing.source, 'dicom_gateway');
+  assert.match(missing.message, /tidak ditemukan di PACS/);
+  assert.equal(missing.data, undefined);
+
+  process.env.DICOM_GATEWAY_URL = 'http://127.0.0.1:1';
+  const offline = await (fetchDicomMetadataTool as any).execute({ studyId: '1.2.3' });
+  assert.equal(offline.success, false);
+  assert.match(offline.message, /tidak terjangkau atau timeout/);
 });
 
 test('agent mendaftarkan tool read-only terkurasi dan retrieveSopStep berjalan fail-safe tanpa Bifrost', async () => {
   const registeredTools = Object.keys(await agent.listTools());
   assert.ok(registeredTools.includes('fetch_dicom_metadata'));
-  assert.ok(registeredTools.includes('run_onnx_vision'));
+  assert.ok(registeredTools.includes('run_onnx_vision_inference'));
   assert.ok(registeredTools.includes('search_clinical_reference'));
   assert.ok(registeredTools.includes('search_patient_studies'));
   assert.ok(registeredTools.includes('query_study_series'));

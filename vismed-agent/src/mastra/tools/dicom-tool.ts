@@ -81,6 +81,8 @@ export const fetchDicomMetadataTool = createTool({
       5000
     );
 
+    let message = 'Metadata dari dicom-gateway tidak tersedia.';
+
     // Smart Switch: Cek kesehatan dicom-gateway lalu query metadata studi via /dicom-mcp/studies
     try {
       const health = await fetchJsonWithTimeout(
@@ -96,34 +98,44 @@ export const fetchDicomMetadataTool = createTool({
           queryTimeoutMs
         );
 
+        if (res.status === 404) {
+          return { success: false, source: 'dicom_gateway', message: 'Study ID tidak ditemukan di PACS.' };
+        }
         if (res.ok) {
           const payload = parseMcpToolPayload(res.data);
-          const list = Array.isArray(payload)
-            ? payload
-            : Array.isArray(payload?.studies)
-              ? payload.studies
-              : payload && typeof payload === 'object' && !payload.error
-                ? [payload]
-                : [];
+          const studies = Array.isArray(payload) ? payload : payload?.studies;
+          const validResponse = !res.data?.isError && !payload?.error;
+          if (validResponse && Array.isArray(studies) && studies.length === 0) {
+            return {
+              success: false,
+              source: 'dicom_gateway',
+              message: 'Study ID tidak ditemukan di PACS.',
+            };
+          }
 
-          if (list.length > 0 && list[0] && typeof list[0] === 'object') {
+          const candidates = Array.isArray(studies) ? studies : [payload];
+          const study = candidates.find(candidate =>
+            (candidate?.StudyInstanceUID || candidate?.studyInstanceUid || candidate?.studyId) === studyId
+          );
+          if (validResponse && study) {
             return {
               success: true,
               source: 'dicom_gateway',
-              data: mapGatewayStudyToMetadata(studyId, list[0]),
+              data: mapGatewayStudyToMetadata(studyId, study),
             };
           }
         }
       }
     } catch {
-      // Fallback aman ke data mock lokal bila dicom-gateway offline atau tidak terjangkau
+      message = 'Dicom-gateway tidak terjangkau atau timeout.';
+      console.warn('[fetch_dicom_metadata] Dicom-gateway tidak terjangkau atau timeout.');
     }
 
     if (!Object.prototype.hasOwnProperty.call(mockDicom, studyId)) {
       return {
         success: false,
         source: 'mock_data',
-        message: `Data pemeriksaan DICOM untuk Study ID "${studyId}" tidak ditemukan di server PACS.`,
+        message,
       };
     }
 
@@ -132,6 +144,7 @@ export const fetchDicomMetadataTool = createTool({
     return {
       success: true,
       source: 'mock_data',
+      message: message + ' Data simulasi lokal.',
       data: study,
     };
   },
