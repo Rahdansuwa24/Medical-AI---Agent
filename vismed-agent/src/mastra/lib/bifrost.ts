@@ -56,8 +56,8 @@ export class BifrostGateway extends MastraModelGateway {
   readonly name = 'Bifrost Private AI Gateway';
 
   async fetchProviders(): Promise<Record<string, ProviderConfig>> {
-    const providers: Record<string, ProviderConfig> = {};
-    const configuredModels = [chatModelId, fallbackModelId, embeddingModelId].filter(Boolean);
+    const providers: Record<string, ProviderConfig> = Object.create(null);
+    const configuredModels = [...getAllowedChatModelIds(), embeddingModelId];
 
     for (const fullModelId of configuredModels) {
       const slashIndex = fullModelId.indexOf('/');
@@ -190,7 +190,10 @@ export function formatChatModelOption(fullModelId: string): AllowedChatModelOpti
 }
 
 export function getAllowedChatModelIds(): string[] {
-  return Array.from(new Set([chatModelId, fallbackModelId].filter(Boolean)));
+  const additionalModels = (process.env.BIFROST_ALLOWED_MODELS || '')
+    .split(',')
+    .map(modelId => modelId.trim());
+  return [...new Set([chatModelId, fallbackModelId, ...additionalModels].filter(Boolean))];
 }
 
 export function getAllowedChatModelsConfig(): AllowedChatModelsResponse {
@@ -231,6 +234,10 @@ export function resolveChatModel(requestedModelId?: unknown): any {
 
   if (fallbackModelId && trimmed === fallbackModelId && gemmaModel) {
     return gemmaModel;
+  }
+
+  if (isAllowedChatModel(trimmed)) {
+    return bifrostProvider.chat(trimmed);
   }
 
   throw new MastraError({

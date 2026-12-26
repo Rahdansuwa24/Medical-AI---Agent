@@ -13,6 +13,7 @@ import {
   fallbackModelId,
   formatChatModelOption,
   gemmaModel,
+  getAllowedChatModelIds,
   getAllowedChatModelsConfig,
   isAllowedChatModel,
   medGemmaModel,
@@ -129,6 +130,47 @@ test('getAllowedChatModelsConfig dan resolveChatModel memvalidasi whitelist seca
   ctx.set('modelId', chatModelId);
   const resolvedFromAgent = await agent.getModel({ requestContext: ctx });
   assert.equal((resolvedFromAgent as any).modelId, chatModelId);
+});
+
+test('BIFROST_ALLOWED_MODELS memperluas whitelist chat dan daftar model gateway', async t => {
+  const previousAllowedModels = process.env.BIFROST_ALLOWED_MODELS;
+  t.after(() => {
+    if (previousAllowedModels === undefined) {
+      delete process.env.BIFROST_ALLOWED_MODELS;
+    } else {
+      process.env.BIFROST_ALLOWED_MODELS = previousAllowedModels;
+    }
+  });
+
+  delete process.env.BIFROST_ALLOWED_MODELS;
+  const defaultIds = [...new Set([chatModelId, fallbackModelId].filter(Boolean))];
+  assert.deepEqual(getAllowedChatModelIds(), defaultIds);
+
+  const localModel = 'test-local/example-7b';
+  const unprefixedModel = 'test-local-unprefixed';
+  process.env.BIFROST_ALLOWED_MODELS = ` ${localModel}, , ${unprefixedModel}, ${localModel}, ${chatModelId}, `;
+  const expectedIds = [...defaultIds, localModel, unprefixedModel];
+
+  assert.deepEqual(getAllowedChatModelIds(), expectedIds);
+  for (const id of expectedIds) {
+    assert.equal(resolveChatModel(` ${id} `).modelId, id);
+  }
+  assert.throws(
+    () => resolveChatModel('external/unauthorized-model'),
+    (error: any) => error?.id === 'VISMED_MODEL_NOT_ALLOWED' && error?.details?.status === 400
+  );
+
+  const providers = await bifrostGateway.fetchProviders();
+  assert.ok(providers['test-local'].models.includes('example-7b'));
+  assert.equal(providers['test-local'].apiKeyHeader, 'x-api-key');
+  assert.ok(providers.bifrost.models.includes(unprefixedModel));
+
+  const response = handleGetModels({ json: (data, status) => Response.json(data, { status }) });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    defaultModel: chatModelId,
+    models: expectedIds.map(formatChatModelOption),
+  });
 });
 
 test('modelsApiRoute mengembalikan daftar model dan validateModelMiddleware menolak model di luar whitelist dengan 400', async () => {
