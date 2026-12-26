@@ -55,11 +55,21 @@ test('findProjectRoot dan resolveStorageConfig mengunci path DB tunggal di folde
 });
 
 test('mengimpor src/mastra/index.ts di mode test berjalan aman dengan :memory:', async () => {
-  const { mastra } = await import('../index');
+  const { mastra, modelsApiRoute } = await import('../index');
   assert.ok(mastra.getAgent('agent'));
   assert.ok(mastra.getWorkflow('radiologyWorkflow'));
   assert.ok(mastra.getVector('vismedVector'));
   assert.equal(mastra.getGateway('bifrost').id, 'bifrost');
+  assert.equal(modelsApiRoute.path, '/custom/models');
+
+  const apiRoutes = mastra.getServer()?.apiRoutes ?? [];
+  for (const route of apiRoutes) {
+    assert.equal(
+      route.path === '/api' || route.path.startsWith('/api/'),
+      false,
+      `Custom route "${route.path}" tidak boleh memakai prefix reserved /api`
+    );
+  }
 
   const indexSource = fs.readFileSync(
     path.resolve(import.meta.dirname, '..', 'index.ts'),

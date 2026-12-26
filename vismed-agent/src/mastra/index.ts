@@ -26,7 +26,7 @@ export function handleGetModels(c: { json: (data: unknown, status?: number) => R
   return c.json(getAllowedChatModelsConfig());
 }
 
-export const modelsApiRoute = registerApiRoute('/api/models', {
+export const modelsApiRoute = registerApiRoute('/custom/models', {
   method: 'GET',
   requiresAuth: false,
   handler: c => handleGetModels(c),
